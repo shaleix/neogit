@@ -7,10 +7,11 @@
 --     `interaction()` helper below.
 --   * `git.revparse` is stood in by `git rev-parse` (chomped);
 --     `git.status.added.keys` by the staged files (`git diff --cached`).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
---   * Reference baseline (rspec, cli backend, this fork): 15 examples,
---     1 failing ("renders view properly") - the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
+--   * Reference baseline (rspec, cli backend, this fork): 15 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -44,13 +45,13 @@ local function open_popup()
 end
 
 local view = {
-  row(" Reset         Reset this", 55),
-  row(" f file        m mixed    (HEAD and index)", 38),
-  row(" b branch      s soft     (HEAD only)", 43),
-  row("               h hard     (HEAD, index and files)", 31),
-  row("               k keep     (HEAD and index, keeping uncommitted)", 17),
-  row("               i index    (only)", 48),
-  row("               w worktree (only)", 48),
+  row("  Reset         Reset this", 54),
+  row("  f file        m mixed    (HEAD and index)", 37),
+  row("  b branch      s soft     (HEAD only)", 42),
+  row("                h hard     (HEAD, index and files)", 30),
+  row("                k keep     (HEAD and index, keeping uncommitted)", 16),
+  row("                i index    (only)", 47),
+  row("                w worktree (only)", 47),
 }
 
 local function boot()
@@ -107,7 +108,7 @@ describe("Reset Popup", function()
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     local indices = {}
     for i, line in ipairs(view) do

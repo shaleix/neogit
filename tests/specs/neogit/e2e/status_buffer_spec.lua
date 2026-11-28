@@ -6,7 +6,11 @@
 --   * Expected strings are byte-exact copies padded to the 80-column
 --     grid (trailing-space counts measured from the ruby source).
 --   * Reference baseline (rspec, cli backend, this fork): 27 examples,
---     16 failing / 11 passing — the port should match it exactly.
+--     16 failing / 11 passing. Most of the 16 failed on upstream's row
+--     text ("modified   foo"): this fork renders file-tree rows with an
+--     icon and line counts, so move_to_line() never found them. Those now
+--     target the bare file name and are regular examples. What is left as
+--     known_fail is spelled out at each example.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -17,11 +21,10 @@ end
 local nvim
 local workdir
 
--- 16 examples below port rspec tests that fail on this fork's baseline
--- (pre-existing product failures, verified one-for-one against the ruby
--- suite: same 16 red, same 11 green). They are registered as pending so
--- `make test` stays green; set NEOGIT_E2E_STRICT=1 to execute them for
--- parity verification against rspec.
+-- The examples still registered through known_fail assert upstream
+-- behavior this fork does not have in the status buffer (hunk-level
+-- actions on inline hunks - see each example). They stay pending so `make
+-- test` stays green; NEOGIT_E2E_STRICT=1 executes them.
 local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
 local known_fail = strict and it or pending
 
@@ -72,10 +75,16 @@ describe("Status Buffer", function()
       nvim:refresh()
     end)
 
-    known_fail("renders, raising no errors", function()
+    it("renders, raising no errors", function()
       assert.equals(0, #nvim:errors(), vim.inspect(nvim:errors()))
       assert.equals("NeogitStatus", nvim:filetype())
-      assert.equals(row("> modified   test 100644 -> 100755", 46), nvim:screen()[7])
+
+      -- the mode change is spelled out on the file row
+      -- ("  M  󰈔 test 100644 -> 100755")
+      assert.truthy(
+        table.concat(nvim:screen(), "\n"):find("test 100644 -> 100755", 1, true),
+        vim.inspect(nvim:screen())
+      )
     end)
   end)
 
@@ -102,13 +111,18 @@ describe("Status Buffer", function()
         nvim:move_to_line("example.txt", "Untracked files")
       end)
 
-      known_fail("can stage a file", function()
+      it("can stage a file", function()
         nvim:keys("s")
-        local screen = nvim:screen()
-        assert.equals(row("v  󰸞 Staged changes (1)", 57), screen[6])
-        assert.equals(row("> new file   example.txt", 56), screen[7])
+        e2e.await(function()
+          local cached = e2e.cached_files(workdir)
+          assert.truthy(cached:find("example.txt", 1, true), cached)
+        end)
       end)
 
+      -- Not applicable to this fork: hunks are not rendered inline in the
+      -- status buffer (<tab> does not expand a file row), and the diff
+      -- preview split is read-only. Hunk-level staging lives in the Diff
+      -- buffer (git.index.apply); see hunk_spec.lua.
       known_fail("can stage one line", function()
         nvim:keys("<tab>jjjVs")
         nvim:move_to_line("new file")
@@ -132,8 +146,8 @@ describe("Status Buffer", function()
       nvim:refresh()
     end)
 
-    known_fail("stages an unstaged tracked file", function()
-      nvim:move_to_line("modified   foo", "Unstaged changes")
+    it("stages an unstaged tracked file", function()
+      nvim:move_to_line("foo", "Unstaged changes")
       nvim:keys("s")
       e2e.await(function()
         assert.equals("foo", e2e.cached_files(workdir))
@@ -179,8 +193,8 @@ describe("Status Buffer", function()
       nvim:refresh()
     end)
 
-    known_fail("unstages a staged file with u", function()
-      nvim:move_to_line("modified   foo", "Staged changes")
+    it("unstages a staged file with u", function()
+      nvim:move_to_line("foo", "Staged changes")
       nvim:keys("u")
       e2e.await(function()
         assert.equals("", e2e.cached_files(workdir))
@@ -200,8 +214,8 @@ describe("Status Buffer", function()
       end)
     end)
 
-    known_fail("unstages a visual selection with u", function()
-      nvim:move_to_line("modified   foo", "Staged changes")
+    it("unstages a visual selection with u", function()
+      nvim:move_to_line("foo", "Staged changes")
       nvim:keys("Vu") -- visual line mode, then unstage
       e2e.await(function()
         assert.equals("", e2e.cached_files(workdir))
@@ -222,8 +236,8 @@ describe("Status Buffer", function()
         nvim:refresh()
       end)
 
-      known_fail("reverts file content to HEAD", function()
-        nvim:move_to_line("modified   foo", "Unstaged changes")
+      it("reverts file content to HEAD", function()
+        nvim:move_to_line("foo", "Unstaged changes")
         nvim:confirm(true)
         nvim:keys("x")
         e2e.await(function()
@@ -272,8 +286,8 @@ describe("Status Buffer", function()
         nvim:refresh()
       end)
 
-      known_fail("removes it from the index and deletes the file", function()
-        nvim:move_to_line("new file   new_file.txt", "Staged changes")
+      it("removes it from the index and deletes the file", function()
+        nvim:move_to_line("new_file.txt", "Staged changes")
         nvim:confirm(true)
         nvim:keys("x")
         e2e.await(function()
@@ -290,8 +304,8 @@ describe("Status Buffer", function()
         nvim:refresh()
       end)
 
-      known_fail("removes it from the index and deletes the empty directory", function()
-        nvim:move_to_line("new file   new_dir/new_file.txt", "Staged changes")
+      it("removes it from the index and deletes the empty directory", function()
+        nvim:move_to_line("new_file.txt", "Staged changes")
         nvim:confirm(true)
         nvim:keys("x")
         e2e.await(function()
@@ -312,8 +326,8 @@ describe("Status Buffer", function()
         nvim:refresh()
       end)
 
-      known_fail("reverts file content and unstages it", function()
-        nvim:move_to_line("modified   foo", "Staged changes")
+      it("reverts file content and unstages it", function()
+        nvim:move_to_line("foo", "Staged changes")
         nvim:confirm(true)
         nvim:keys("x")
         e2e.await(function()
@@ -322,6 +336,8 @@ describe("Status Buffer", function()
         end)
       end)
 
+      -- Not applicable to this fork: no inline hunks (see "can stage one
+      -- line").
       known_fail("discards a staged hunk", function()
         nvim:move_to_line("modified   foo", "Staged changes")
         nvim:keys("<tab>")
@@ -334,8 +350,8 @@ describe("Status Buffer", function()
         end)
       end)
 
-      known_fail("discards a visual selection with x", function()
-        nvim:move_to_line("modified   foo", "Staged changes")
+      it("discards a visual selection with x", function()
+        nvim:move_to_line("foo", "Staged changes")
         nvim:confirm(true)
         nvim:keys("Vx") -- visual line select file header, discard
         e2e.await(function()
@@ -356,6 +372,8 @@ describe("Status Buffer", function()
       nvim:refresh()
     end)
 
+    -- Not applicable to this fork: no inline hunks (see "can stage one
+    -- line").
     known_fail("reverses a visual selection of staged lines back into the worktree", function()
       nvim:move_to_line("modified   foo", "Staged changes")
       nvim:keys("<tab>") -- expand hunk
@@ -381,6 +399,7 @@ describe("Status Buffer", function()
 
     it("removes a file from git tracking while keeping it on disk", function()
       nvim:keys("K")
+      assert.truthy(nvim:wait_for_finder(), "untrack picker did not open")
       nvim:keys("foo<cr>")
       e2e.await(function()
         assert.is_not["nil"](vim.uv.fs_stat(workdir .. "/foo"))
@@ -399,8 +418,8 @@ describe("Status Buffer", function()
       nvim:refresh()
     end)
 
-    known_fail("reverses a staged file back into the working tree", function()
-      nvim:move_to_line("modified   foo", "Staged changes")
+    it("reverses a staged file back into the working tree", function()
+      nvim:move_to_line("foo", "Staged changes")
       nvim:confirm(true)
       nvim:keys("-")
       e2e.await(function()
@@ -419,6 +438,8 @@ describe("Status Buffer", function()
       end)
     end)
 
+    -- Not applicable to this fork: no inline hunks (see "can stage one
+    -- line").
     known_fail("reverses a staged hunk back into the working tree", function()
       nvim:move_to_line("modified   foo", "Staged changes")
       nvim:keys("<tab>") -- expand hunk
@@ -437,7 +458,7 @@ describe("Status Buffer", function()
       e2e.git(workdir, "commit", "-qm", "add bar")
       e2e.write_file(workdir, "bar", "modified bar\n")
       nvim:refresh()
-      nvim:move_to_line("modified   bar", "Unstaged changes")
+      nvim:move_to_line("bar", "Unstaged changes")
       nvim:keys("-")
       assert.equals(0, #nvim:errors(), vim.inspect(nvim:errors()))
       assert.equals("modified bar\n", e2e.read_file(workdir, "bar"))
@@ -481,17 +502,13 @@ describe("Status Buffer", function()
       file:write("local change\n")
       file:close()
 
-      nvim:lua([[
-        local status = require("neogit.buffers.status")
-        local instance = status.instance()
-        if instance then
-          status.register(instance, vim.uv.cwd())
-        end
-      ]])
+      -- No `status.register` patch-up here on purpose: the buffer must
+      -- learn its submodules through the regular two-phase open (the
+      -- lookups used to be keyed by the provisional, empty root).
       nvim:refresh()
     end)
 
-    known_fail("opens submodule status and returns to the parent repo twice", function()
+    it("opens submodule status and returns to the parent repo twice", function()
       local submodule_repo_root = workdir .. "/" .. submodule_path
 
       local function screen_includes(text)
@@ -499,45 +516,47 @@ describe("Status Buffer", function()
         assert.truthy(joined:find(text, 1, true), "screen missing: " .. text .. "\n" .. joined)
       end
 
-      -- First jump and back
-      e2e.await(function()
-        screen_includes(submodule_path .. " (modified content)")
-      end)
+      -- The parent renders the submodule as a file-tree row carrying an
+      -- icon and line counts ("└ M  󰳏 nested-submodule  +1  -1
+      -- (modified content)"), so match the pieces, not one string.
+      local function parent_shows_modified_submodule()
+        screen_includes("nested-submodule")
+        screen_includes("(modified content)")
+      end
 
-      nvim:move_to_line(submodule_path)
+      -- First jump and back
+      e2e.await(parent_shows_modified_submodule)
+
+      nvim:move_to_line("nested-submodule")
       nvim:keys("<cr>")
 
       e2e.await(function()
         assert.equals(submodule_repo_root, nvim:fn("getcwd", {}))
-        screen_includes("modified   file.txt")
+        screen_includes("file.txt")
       end)
 
       nvim:keys("gp")
 
       e2e.await(function()
         assert.equals(workdir, nvim:fn("getcwd", {}))
-        screen_includes(submodule_path .. " (modified content)")
+        parent_shows_modified_submodule()
       end)
 
       -- Second jump and back
-      nvim:move_to_line(submodule_path)
+      nvim:move_to_line("nested-submodule")
       nvim:keys("<cr>")
 
       e2e.await(function()
         assert.equals(submodule_repo_root, nvim:fn("getcwd", {}))
-        screen_includes("modified   file.txt")
+        screen_includes("file.txt")
       end)
 
       nvim:keys("gp")
 
       e2e.await(function()
         assert.equals(workdir, nvim:fn("getcwd", {}))
-        screen_includes(submodule_path .. " (modified content)")
+        parent_shows_modified_submodule()
       end)
     end)
-
-    function util_dir()
-      return require("tests.util.util").create_temp_dir("neogit-submodule-source")
-    end
   end)
 end)

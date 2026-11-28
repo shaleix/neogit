@@ -135,6 +135,11 @@ describe("Log Popup", function()
     row(" -r Reverse order (--reverse)                                                   "),
     row(" -o Order commits by (--[topo|author-date|date]-order)                          "),
     row(" =R List reflog (--reflog)                                                      "),
+    -- The popup is 36 lines tall; on the harness's 24-row screen only these
+    -- 22 rows are visible (top border + 22 + cmdline). Do NOT append the
+    -- blank separator that follows in the buffer: it is off-screen, and
+    -- asserting it only "passed" while the cmdline row was still blank at
+    -- capture time (a race - the ruler is drawn there once nvim idles).
   }
 
   before_each(function()

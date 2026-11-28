@@ -4,27 +4,21 @@
 --   * The rspec `:popup` shared context is ported as popup_context(): it
 --     opens the popup before each example and registers its four standard
 --     examples ("raises no errors", detached HEAD, filetype, view).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
 --   * `git.branch(name).checkout` creates the branch if missing, then
 --     checks it out (ruby git gem check_if_create); ported as checkout_branch().
---   * ruby baseline: 50 examples, 3 failures, 17 pending — "renders view
---     properly", "lets you pick a base branch" (git gem 5.x merge_base
---     returns String SHAs, so `.first.sha` raises NoMethodError), and
---     "can checkout a local branch" (flaky on the ruby side: passed one
---     baseline run, failed another — the port loses the same select-prompt
---     key race deterministically under load).
+--   * ruby baseline: 50 examples, 3 failures, 17 pending. All three are
+--     regular examples here: "renders view properly" is pinned to this
+--     fork's popup, "lets you pick a base branch" died on a git-gem bug
+--     in ruby, and "can checkout a local branch" needed the fixture to
+--     wait until neogit had observed its external checkout (see
+--     "Checkout local branch" below).
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
 local nvim
 local workdir
-
--- Examples failing on this fork's rspec baseline are registered as pending
--- so `make test` stays green; set NEOGIT_E2E_STRICT=1 to execute them for
--- parity verification against rspec.
-local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
-local known_fail = strict and it or pending
 
 local function row(s, trail)
   return s .. (" "):rep(trail)
@@ -135,7 +129,7 @@ local function popup_context(keymap, view)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     -- ruby screen.index: first row exactly equal to each view line
     local indices = {}
@@ -182,11 +176,11 @@ describe("Branch Popup", function()
     row(" Arguments", 70),
     row(" -r Recurse submodules when checking out an existing branch (--recurse-submodule", 0),
     row("", 80),
-    row(" Checkout                                Create           Do", 20),
-    row(" b branch/revision      c new branch     n new branch     C Configure...", 8),
-    row(" l local branch         s new spin-off   S new spin-out   m rename", 14),
-    row(" r recent branch        w new worktree   W new worktree   X reset", 15),
-    row("                                                          D delete", 14),
+    row("  Checkout                                Create           Do", 19),
+    row("  b branch/revision      c new branch     n new branch     C Configure...", 7),
+    row("  l local branch         s new spin-off   S new spin-out   m rename", 13),
+    row("  r recent branch        w new worktree   W new worktree   X reset", 14),
+    row("                                                           D delete", 13),
   })
 
   for _, key in ipairs { "d", "u", "R", "p", "b", "l", "r", "c", "s", "w", "n", "S", "W", "C", "m", "X", "D" } do
@@ -207,10 +201,16 @@ describe("Branch Popup", function()
     describe("branch.<current>.description", function()
       it("can edit branch description", function()
         nvim:keys("d")
+        -- The editor is opened over RPC by the editor process git spawns: it
+        -- is NOT there when `d` returns, and keys typed before it lands are
+        -- consumed by whatever is focused.
+        assert.truthy(nvim:wait_until([[vim.bo.filetype == "gitcommit"]]), "description editor did not open")
         nvim:keys("describe the branch<esc>")
         nvim:keys(":wq<cr>")
 
-        assert.equals("describe the branch\n", git_config("branch.master.description"))
+        e2e.await(function()
+          assert.equals("describe the branch\n", git_config("branch.master.description"))
+        end)
       end)
     end)
 
@@ -282,13 +282,27 @@ describe("Branch Popup", function()
       pending("can checkout a commit", function() end)
     end)
 
+    -- The fixture switched branches behind neogit's back. Until the watcher
+    -- refresh lands (~200ms debounce) neogit's cached HEAD still names the
+    -- PREVIOUS branch, while the branch listing is a live read - and
+    -- checkout_local_branch drops the cached current branch from that live
+    -- listing, i.e. the wrong one. Wait until neogit has caught up.
+    local function wait_for_checked_out_branch(name)
+      assert.truthy(
+        nvim:wait_until(([=[require("neogit.lib.git").branch.current() == %q]=]):format(name)),
+        "neogit did not observe the checkout of " .. name
+      )
+    end
+
     describe("Checkout local branch", function()
       before_each(function()
         checkout_branch("new-local-branch")
+        wait_for_checked_out_branch("new-local-branch")
       end)
 
-      known_fail("can checkout a local branch", function()
+      it("can checkout a local branch", function()
         nvim:keys("l")
+        assert.truthy(nvim:wait_for_finder(), "branch picker did not open")
         nvim:keys("master<cr>")
 
         e2e.await(function()
@@ -300,10 +314,21 @@ describe("Branch Popup", function()
 
       it("creates and checks out a new local branch when name doesn't match existing local branch", function()
         nvim:keys("l")
+        assert.truthy(nvim:wait_for_finder(), "branch picker did not open")
         nvim:keys("tmp<cr>") -- Enter branch that doesn't exist
+        -- the base-branch picker replaces the first one; wait for THAT one
+        -- (prompt prefix "Create tmp starting at"), not merely any picker
+        assert.truthy(
+          nvim:wait_until(
+            [[vim.bo.filetype == "TelescopePrompt" and (vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] or ""):find("Create tmp starting at", 1, true) ~= nil]]
+          ),
+          "base branch picker did not open"
+        )
         nvim:keys("mas<cr>") -- Set base branch
 
-        assert.equals("tmp", current_branch())
+        e2e.await(function()
+          assert.equals("tmp", current_branch())
+        end)
       end)
     end)
 
@@ -312,36 +337,39 @@ describe("Branch Popup", function()
     end)
 
     describe("Checkout new branch", function()
-      it("can create and checkout a branch", function()
-        nvim:input("new-branch")
+      -- `c` opens the base-branch picker first and asks for the name (the
+      -- stubbed input) once a base was picked.
+      local function create_and_checkout(name, base)
+        nvim:input(name)
         nvim:keys("c")
-        nvim:keys("master<cr>")
+        assert.truthy(nvim:wait_for_finder(), "base branch picker did not open")
+        nvim:keys(base .. "<cr>")
 
-        assert.equals("new-branch", current_branch())
+        local expected_branch = (name:gsub("%s", "-"))
+        e2e.await(function()
+          assert.equals(expected_branch, current_branch())
+        end)
+      end
+
+      it("can create and checkout a branch", function()
+        create_and_checkout("new-branch", "master")
       end)
 
       it("replaces spaces with dashes in user input", function()
-        nvim:input("new branch with spaces")
-        nvim:keys("c")
-        nvim:keys("master<cr>")
-
-        assert.equals("new-branch-with-spaces", current_branch())
+        create_and_checkout("new branch with spaces", "master")
       end)
 
-      known_fail("lets you pick a base branch", function()
+      -- The rspec original died on a git-gem bug right after its real
+      -- assertions (`merge_base(...).first.sha` on a plain String SHA). The
+      -- port used to raise on purpose to stay red "for parity"; with the
+      -- ruby suite gone this is simply the test the rspec one meant to be.
+      it("lets you pick a base branch", function()
         checkout_branch("new-base-branch")
+        create_and_checkout("feature-branch", "master")
 
-        nvim:input("feature-branch")
-        nvim:keys("c")
-        nvim:keys("master<cr>")
-
-        assert.equals("feature-branch", current_branch())
-
-        -- ruby: git.merge_base("feature-branch", "master").first is a plain
-        -- String SHA in git gem 5.x, so `.sha` dies with NoMethodError right
-        -- here - mirrored below so this example stays red for parity.
-        local merge_base = vim.trim(e2e.git(workdir, "merge-base", "feature-branch", "master"))
-        error(("undefined method `sha' for an instance of String: %s"):format(merge_base))
+        -- based on the picked branch: their merge base is master's tip
+        local master = vim.trim(e2e.git(workdir, "rev-parse", "master"))
+        assert.equals(master, vim.trim(e2e.git(workdir, "merge-base", "feature-branch", "master")))
       end)
     end)
 

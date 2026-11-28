@@ -422,7 +422,11 @@ function M:show()
     filetype = "NeogitPopup",
     kind = config.values.popup.kind,
     mappings = self:mappings(),
-    status_column = " ",
+    -- No sign strip in popups (a user's global `signcolumn=yes` or a
+    -- statuscolumn plugin must not offset the rows). Explicitly NOT the
+    -- legacy `status_column = " "`: that reserves a blank status column
+    -- and shifts every row one cell right.
+    sign_column = "no",
     autocmds = {
       ["WinLeave"] = function()
         pcall(self.close, self)

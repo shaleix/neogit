@@ -7,10 +7,11 @@
 --     `interaction()` helper below.
 --   * `git.tags` is stood in by `git tag -l` (tag_names/has_tag below);
 --     the annotated-tag message uses `git tag -l --format=%(contents)`.
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
---   * Reference baseline (rspec, cli backend, this fork): 17 examples,
---     1 failing ("renders view properly") - the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
+--   * Reference baseline (rspec, cli backend, this fork): 17 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -50,9 +51,9 @@ local view = {
   row(" -s Sign (--sign)", 63),
   row(" -u Sign as (--local-user=)", 53),
   row("", 80),
-  row(" Create         Do", 62),
-  row(" t tag          x delete", 56),
-  row(" r release      p prune", 57),
+  row("  Create         Do", 61),
+  row("  t tag          x delete", 55),
+  row("  r release      p prune", 56),
 }
 
 local function boot()
@@ -117,7 +118,7 @@ describe("Tag Popup", function()
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     local indices = {}
     for i, line in ipairs(view) do

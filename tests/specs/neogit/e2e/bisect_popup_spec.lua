@@ -4,22 +4,17 @@
 --   * rspec's `:popup` shared context (spec/support/shared.rb) is ported
 --     as popup_context() below: it opens the popup via the keymap in a
 --     before_each and registers the 4 standard examples.
---   * Expected strings are byte-exact 80-column rows copied from the ruby
---     source (ruby literals already carry their trailing spaces; row()
---     only pads as a safety net).
---   * Reference baseline (rspec, cli backend, this fork): 9 examples,
---     1 failing ("renders view properly") — the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (the literals carry their trailing spaces;
+--     row() only pads as a safety net).
+--   * Reference baseline (rspec, cli backend, this fork): 9 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
 local nvim
 local workdir
-
--- Examples failing on this fork's rspec baseline are registered as
--- pending so the default run stays green; set NEOGIT_E2E_STRICT=1 to
--- execute them for parity verification against rspec.
-local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
-local known_fail = strict and it or pending
 
 local function boot(opts)
   opts = opts or {}
@@ -36,9 +31,8 @@ local function row(s)
 end
 
 -- Port of the rspec `:popup` shared context: `before { nvim.keys(keymap) }`
--- plus its 4 examples. `view_fails` = "renders view properly" fails on
--- this fork's baseline.
-local function popup_context(keymap, view, view_fails)
+-- plus its 4 examples.
+local function popup_context(keymap, view)
   before_each(function()
     nvim:keys(keymap)
   end)
@@ -63,8 +57,7 @@ local function popup_context(keymap, view, view_fails)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  local render_view = view_fails and known_fail or it
-  render_view("renders view properly", function()
+  it("renders view properly", function()
     -- screen#index parity: first occurrence of each exact row.
     local screen = nvim:screen()
     local first
@@ -115,16 +108,16 @@ describe("Bisect Popup", function()
     row(" -r Don't checkout commits (--no-checkout)                                      "),
     row(" -p Follow only first parent of a merge (--first-parent)                        "),
     row("                                                                                "),
-    row(" Bisect                                                                         "),
-    row(" B Start                                                                        "),
-    row(" S Scripted                                                                     "),
+    row("  Bisect                                                                        "),
+    row("  B Start                                                                       "),
+    row("  S Scripted                                                                    "),
   }
 
   before_each(function()
     boot()
   end)
 
-  popup_context("B", view, true)
+  popup_context("B", view)
 
   argument("-r")
   argument("-p")

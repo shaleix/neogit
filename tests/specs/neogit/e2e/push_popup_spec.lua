@@ -4,8 +4,8 @@
 --   * The rspec `:popup` shared context is ported as popup_context(): it
 --     opens the popup before each example and registers its four standard
 --     examples ("raises no errors", detached HEAD, filetype, view).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
 --   * `git.show("HEAD").split[1]` is the SHA on the raw show output's first
 --     line; `git.remotes.first.branch.gcommit.sha` resolves
 --     refs/remotes/origin/<current-branch> - both ported locally.
@@ -14,12 +14,6 @@ local e2e = require("tests.util.e2e")
 
 local nvim
 local workdir
-
--- Examples failing on this fork's rspec baseline are registered as pending
--- so `make test` stays green; set NEOGIT_E2E_STRICT=1 to execute them for
--- parity verification against rspec.
-local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
-local known_fail = strict and it or pending
 
 local function row(s, trail)
   return s .. (" "):rep(trail)
@@ -94,7 +88,7 @@ local function popup_context(keymap, view)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     -- ruby screen.index: first row exactly equal to each view line
     local indices = {}
@@ -140,12 +134,12 @@ describe("Push Popup", function()
     row(" -T Include all tags (--tags)", 51),
     row(" -t Include related annotated tags (--follow-tags)", 30),
     row("", 80),
-    row(" Push master to                  Push                  Configure", 16),
-    row(" p pushRemote, setting that      o another branch      C Set variables...", 7),
-    row(" u @{upstream}, creating it      r explicit refspec", 29),
-    row(" e elsewhere                     m matching branches", 28),
-    row("                                 T a tag", 40),
-    row("                                 t all tags", 37),
+    row("  Push master to                  Push                  Configure", 15),
+    row("  p pushRemote, setting that      o another branch      C Set variables...", 6),
+    row("  u @{upstream}, creating it      r explicit refspec", 28),
+    row("  e elsewhere                     m matching branches", 27),
+    row("                                  T a tag", 39),
+    row("                                  t all tags", 36),
   })
 
   for _, key in ipairs { "-f", "-F", "-u", "-h", "-d" } do

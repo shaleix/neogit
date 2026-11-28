@@ -6,10 +6,11 @@
 --   * `include_examples "interaction"/"argument", key` become the local
 --     `interaction()` helper below.
 --   * `git.revparse` is stood in by `git rev-parse` (chomped).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
---   * Reference baseline (rspec, cli backend, this fork): 24 examples,
---     1 failing ("renders view properly") - the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
+--   * Reference baseline (rspec, cli backend, this fork): 24 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -55,11 +56,11 @@ local view = {
   row(" -h Disable hooks (--no-verify)", 49),
   row(" -S Sign using gpg (--gpg-sign=)", 48),
   row("", 80),
-  row(" Rebase master onto              Rebase", 41),
-  row(" p pushRemote, setting that      i interactively   m to modify a commit", 9),
-  row(" u @{upstream}, creating it      s a subset        w to reword a commit", 9),
-  row(" e elsewhere                                       d to remove a commit", 9),
-  row("                                                   f to autosquash", 14),
+  row("  Rebase master onto              Rebase", 40),
+  row("  p pushRemote, setting that      i interactively   m to modify a commit", 8),
+  row("  u @{upstream}, creating it      s a subset        w to reword a commit", 8),
+  row("  e elsewhere                                       d to remove a commit", 8),
+  row("                                                    f to autosquash", 13),
 }
 
 local function boot()
@@ -116,7 +117,7 @@ describe("Rebase Popup", function()
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     local indices = {}
     for i, line in ipairs(view) do

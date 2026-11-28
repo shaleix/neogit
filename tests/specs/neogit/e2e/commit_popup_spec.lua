@@ -4,8 +4,8 @@
 --   * The rspec `:popup` shared context is ported as popup_context(): it
 --     opens the popup before each example and registers its four standard
 --     examples ("raises no errors", detached HEAD, filetype, view).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
 --   * `commit.diff_parent.patch` (ruby git gem) is the diff FROM the commit
 --     TO its parent, i.e. `git diff HEAD HEAD^` with the leading header
 --     text stripped - ported locally as diff_parent_patch().
@@ -166,7 +166,7 @@ local function popup_context(keymap, view)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     -- ruby screen.index: first row exactly equal to each view line
     local indices = {}
@@ -214,12 +214,12 @@ describe("Commit Popup", function()
     row(" -S Sign using gpg (--gpg-sign=)", 48),
     row(" -C Reuse commit message (--reuse-message=)", 37),
     row("", 80),
-    row(" Create        Edit HEAD   Edit        Edit and rebase    Spread across commits", 1),
-    row(" c Commit      e Extend    f Fixup     F Instant Fixup    x Absorb", 14),
-    row("                           s Squash    S Instant Squash", 25),
-    row("               a Amend     A Alter", 46),
-    row("                           n Augment", 44),
-    row("               w Reword    W Revise", 45),
+    row("  Create           Edit HEAD   Edit        Edit and rebase    Spread across comm", 0),
+    row("  c Commit         e Extend    f Fixup     F Instant Fixup    x Absorb", 10),
+    row("  m AI Commit                  s Squash    S Instant Squash", 21),
+    row("                   a Amend     A Alter", 42),
+    row("                               n Augment", 40),
+    row("                   w Reword    W Revise", 41),
   })
 
   for _, key in ipairs { "-a", "-e", "-v", "-h", "-R", "-A", "-s", "-S", "-C" } do

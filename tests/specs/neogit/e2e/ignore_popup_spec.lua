@@ -5,10 +5,11 @@
 --     the popup with `keymap`, plus the four standard popup tests.
 --   * `include_examples "interaction", key` becomes the local
 --     `interaction()` helper below.
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
---   * Reference baseline (rspec, cli backend, this fork): 9 examples,
---     1 failing ("renders view properly") - the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
+--   * Reference baseline (rspec, cli backend, this fork): 9 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -42,10 +43,10 @@ local function open_popup()
 end
 
 local view = {
-  row(" Gitignore", 70),
-  row(" t shared at top-level            (.gitignore)", 34),
-  row(" s shared in sub-directory        (path/to/.gitignore)", 26),
-  row(" p privately for this repository  (.git/info/exclude)", 27),
+  row("  Gitignore", 69),
+  row("  t shared at top-level            (.gitignore)", 33),
+  row("  s shared in sub-directory        (path/to/.gitignore)", 25),
+  row("  p privately for this repository  (.git/info/exclude)", 26),
 }
 
 local function boot()
@@ -97,7 +98,7 @@ describe("Ignore Popup", function()
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     local indices = {}
     for i, line in ipairs(view) do

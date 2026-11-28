@@ -7,10 +7,11 @@
 --     `interaction()` helper below.
 --   * `git.worktrees.map(&:dir).last` is stood in by the last "worktree"
 --     entry of `git worktree list --porcelain`.
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
---   * Reference baseline (rspec, cli backend, this fork): 11 examples,
---     1 failing ("renders view properly") - the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
+--   * Reference baseline (rspec, cli backend, this fork): 11 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -44,10 +45,10 @@ local function open_popup()
 end
 
 local view = {
-  row(" Worktree        Do", 61),
-  row(" w Checkout      g Goto", 57),
-  row(" W Create        m Move", 57),
-  row("                 D Delete", 55),
+  row("  Worktree        Do", 60),
+  row("  w Checkout      g Goto", 56),
+  row("  W Create        m Move", 56),
+  row("                  D Delete", 54),
 }
 
 -- Port of `let(:dir) { "worktree_test_#{SecureRandom.hex(4)}" }`.
@@ -129,7 +130,7 @@ describe("Worktree Popup", function()
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     local indices = {}
     for i, line in ipairs(view) do

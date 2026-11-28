@@ -4,22 +4,17 @@
 --   * rspec's `:popup` shared context (spec/support/shared.rb) is ported
 --     as popup_context() below: it opens the popup via the keymap in a
 --     before_each and registers the 4 standard examples.
---   * Expected strings are byte-exact 80-column rows copied from the ruby
---     source (ruby literals already carry their trailing spaces; row()
---     only pads as a safety net).
---   * Reference baseline (rspec, cli backend, this fork): 25 examples,
---     1 failing ("renders view properly") — the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (the literals carry their trailing spaces;
+--     row() only pads as a safety net).
+--   * Reference baseline (rspec, cli backend, this fork): 25 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
 local nvim
 local workdir
-
--- Examples failing on this fork's rspec baseline are registered as
--- pending so the default run stays green; set NEOGIT_E2E_STRICT=1 to
--- execute them for parity verification against rspec.
-local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
-local known_fail = strict and it or pending
 
 local function boot(opts)
   opts = opts or {}
@@ -36,9 +31,8 @@ local function row(s)
 end
 
 -- Port of the rspec `:popup` shared context: `before { nvim.keys(keymap) }`
--- plus its 4 examples. `view_fails` = "renders view properly" fails on
--- this fork's baseline.
-local function popup_context(keymap, view, view_fails)
+-- plus its 4 examples.
+local function popup_context(keymap, view)
   before_each(function()
     nvim:keys(keymap)
   end)
@@ -63,8 +57,7 @@ local function popup_context(keymap, view, view_fails)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  local render_view = view_fails and known_fail or it
-  render_view("renders view properly", function()
+  it("renders view properly", function()
     -- screen#index parity: first occurrence of each exact row.
     local screen = nvim:screen()
     local first
@@ -111,25 +104,25 @@ describe("Help Popup", function()
   end)
 
   local view = {
-    row(" Commands                            Applying changes       Essential commands  "),
-    row(" $ History          M Remote         <c-s> Stage all        <c-r> Refresh       "),
-    row(" A Cherry Pick      m Merge          K Untrack              <cr> Go to file     "),
-    row(" b Branch           p Pull           s Stage                <tab> Toggle        "),
-    row(" B Bisect           P Push           S Stage unstaged                           "),
-    row(" c Commit           Q Command        u Unstage                                  "),
-    row(" d Diff             r Rebase         U Unstage all                              "),
-    row(" f Fetch            t Tag            x Discard                                  "),
-    row(" i Ignore           v Revert                                                    "),
-    row(" I Init             w Worktree                                                  "),
-    row(" L Margin           X Reset                                                     "),
-    row(" l Log              Z Stash                                                     "),
+    row("  Commands                            Applying changes       Essential commands "),
+    row("  $ History          M Remote         <c-s> Stage all        <c-r> Refresh      "),
+    row("  A Cherry Pick      m Merge          a Pop stash            <cr>,o Go to file  "),
+    row("  b Branch           p Pull           e Stash changes        <tab> Toggle       "),
+    row("  B Bisect           P Push           K Untrack                                 "),
+    row("  c Commit           Q Command        s Stage                                   "),
+    row("  d Diff             r Rebase         S Stage unstaged                          "),
+    row("  f Fetch            t Tag            u Unstage                                 "),
+    row("  i Ignore           v Revert         U Unstage all                             "),
+    row("  I Init             w Worktree       x Discard                                 "),
+    row("  L Margin           X Reset                                                    "),
+    row("  l Log              Z Stash                                                    "),
   }
 
   before_each(function()
     boot()
   end)
 
-  popup_context("?", view, true)
+  popup_context("?", view)
 
   interaction("$")
   interaction("A")

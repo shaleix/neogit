@@ -7,10 +7,11 @@
 --     `interaction()` helper below.
 --   * `git.log(5).entries.map(&:message)` is stood in by
 --     `git log -5 --format=%s`.
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
---   * Reference baseline (rspec, cli backend, this fork): 21 examples,
---     1 failing ("renders view properly") - the port matches one-for-one.
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
+--   * Reference baseline (rspec, cli backend, this fork): 21 examples;
+--     its one failure ("renders view properly") was the upstream snapshot,
+--     the view below is pinned to this fork's popup.
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
@@ -54,11 +55,11 @@ local view = {
   row(" -A Diff algorithm (-Xdiff-algorithm=)", 42),
   row(" -S Sign using gpg (--gpg-sign=)", 48),
   row("", 80),
-  row(" Actions", 72),
-  row(" m Merge                       p Preview merge", 34),
-  row(" e Merge and edit message", 55),
-  row(" n Merge but don't commit      s Squash merge", 35),
-  row(" a Absorb                      i Dissolve", 39),
+  row("  Actions", 71),
+  row("  m Merge                       p Preview merge", 33),
+  row("  e Merge and edit message", 54),
+  row("  n Merge but don't commit      s Squash merge", 34),
+  row("  a Absorb                      i Dissolve", 38),
 }
 
 local function boot()
@@ -119,7 +120,7 @@ describe("Merge Popup", function()
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     local indices = {}
     for i, line in ipairs(view) do

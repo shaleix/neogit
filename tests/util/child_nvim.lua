@@ -107,6 +107,35 @@ end
 
 -- harness operations ---------------------------------------------------------
 
+---Wait until a Lua expression evaluates truthy in the child.
+---
+---Use this between a key that starts an asynchronous transition and the keys
+---that depend on it: keys() only paces input (100ms per key), so without a
+---wait the next keys land on whatever window happens to be focused - under
+---load that is the popup, not the prompt that is still opening.
+---@param lua_expr string expression evaluated in the child, as `return <expr>`
+---@param timeout? integer ms (default 3000)
+---@return boolean true once the expression became truthy, false on timeout
+function ChildNvim:wait_until(lua_expr, timeout)
+  return vim.wait(timeout or 3000, function()
+    -- The expression may raise while the child is mid-transition: that is
+    -- "not ready yet", not a test error.
+    local ok, value = pcall(self.exec_lua, self, "return " .. lua_expr, {})
+    return ok and value and true or false
+  end, 25) == true
+end
+
+---Wait until neogit's selection prompt is open and focused (the telescope
+---picker, which the E2E runtimepath always provides).
+---@param timeout? integer ms (default 3000)
+---@return boolean
+function ChildNvim:wait_for_finder(timeout)
+  return self:wait_until(
+    [[vim.api.nvim_get_mode().mode == "i" and vim.bo.filetype == "TelescopePrompt"]],
+    timeout
+  )
+end
+
 function ChildNvim:refresh()
   self:lua("require('neogit.buffers.status').instance():dispatch_refresh()")
   -- rspec parity: dispatch_refresh is async/debounced, and the ruby

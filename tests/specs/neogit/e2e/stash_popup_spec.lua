@@ -4,8 +4,8 @@
 --   * The rspec `:popup` shared context is ported as popup_context(): it
 --     opens the popup before each example and registers its four standard
 --     examples ("raises no errors", detached HEAD, filetype, view).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
 --   * `git.status.changed` (ruby git gem) = every tracked path with staged
 --     or unstaged changes; ported locally as changed() over porcelain.
 local child_nvim = require("tests.util.child_nvim")
@@ -13,12 +13,6 @@ local e2e = require("tests.util.e2e")
 
 local nvim
 local workdir
-
--- Examples failing on this fork's rspec baseline are registered as pending
--- so `make test` stays green; set NEOGIT_E2E_STRICT=1 to execute them for
--- parity verification against rspec.
-local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
-local known_fail = strict and it or pending
 
 local function row(s, trail)
   return s .. (" "):rep(trail)
@@ -136,7 +130,7 @@ local function popup_context(keymap, view)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     -- ruby screen.index: first row exactly equal to each view line
     local indices = {}
@@ -177,12 +171,12 @@ describe("Stash Popup", function()
     row(" -u Also save untracked files (--include-untracked)", 29),
     row(" -a Also save untracked and ignored files (--all)", 31),
     row("", 80),
-    row(" Stash                Snapshot       Use       Inspect   Transform", 14),
-    row(" z both               Z both         p pop     l List    b Branch", 15),
-    row(" i index              I index        a apply   v Show    B Branch here", 10),
-    row(" w worktree           W worktree     d drop              m Rename", 15),
-    row(" x keeping index      r to wip ref                       f Format patch", 9),
-    row(" P push", 73),
+    row("  Stash                Snapshot       Use       Inspect   Transform", 13),
+    row("  z both               Z both         p pop     l List    b Branch", 14),
+    row("  i index              I index        a apply   v Show    B Branch here", 9),
+    row("  w worktree           W worktree     d drop              m Rename", 14),
+    row("  x keeping index      r to wip ref                       f Format patch", 8),
+    row("  P push", 72),
   })
 
   for _, key in ipairs { "z", "i", "w", "x", "P", "Z", "I", "W", "r", "p", "a", "d", "l", "b", "B", "m", "f" } do

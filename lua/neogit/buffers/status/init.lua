@@ -67,17 +67,18 @@ function M:has_submodule(abs_path)
   return false
 end
 
+---Submodule/parent-repo lookups each spawn a git process and are only
+---needed for navigation actions, so compute them lazily on first access
+---instead of blocking buffer creation. Results (including nils) are cached.
+---Keyed by the instance's worktree root, which must be final by the time
+---this runs: a provisional instance (two-phase open) has an empty root
+---until bind_repository() re-registers it.
 ---@param instance StatusBuffer
----@param dir string
-function M.register(instance, dir)
-  local dir = vim.fs.normalize(dir)
-  logger.debug("[STATUS] Registering instance for: " .. dir)
+local function register_submodule_info(instance)
+  if instance.root == "" then
+    return
+  end
 
-  instances[dir] = instance
-
-  -- Submodule/parent-repo lookups each spawn a git process and are only
-  -- needed for navigation actions, so compute them lazily on first access
-  -- instead of blocking buffer creation. Results (including nils) are cached.
   submodule_info_per_root[instance.root] = setmetatable({}, {
     __index = function(t, key)
       local value
@@ -93,6 +94,16 @@ function M.register(instance, dir)
       return value
     end,
   })
+end
+
+---@param instance StatusBuffer
+---@param dir string
+function M.register(instance, dir)
+  local dir = vim.fs.normalize(dir)
+  logger.debug("[STATUS] Registering instance for: " .. dir)
+
+  instances[dir] = instance
+  register_submodule_info(instance)
 end
 
 ---@param dir? string
@@ -513,6 +524,11 @@ function M:bind_repository(repo)
   if self._pending_binding then
     self._pending_binding = false
     self.root = repo.worktree_root
+    -- The root is only final now: register the submodule/parent-repo
+    -- lookups under it (they were skipped while it was empty). Without
+    -- this, has_submodule() answers false forever - <cr> on a submodule
+    -- row opens the directory as a file - and `gp` cannot find the parent.
+    register_submodule_info(self)
     Watcher.instance(self.root):register(self)
     self._watcher_registered = true
     self.buffer:call(function()

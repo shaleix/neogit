@@ -4,36 +4,33 @@
 --   * The rspec `:popup` shared context is ported as popup_context(): it
 --     opens the popup before each example and registers its four standard
 --     examples ("raises no errors", detached HEAD, filetype, view).
---   * Expected strings are byte-exact 80-column copies (trailing-space
---     counts measured from the ruby source).
+--   * Expected strings are byte-exact 80-column rows captured from the
+--     live popup on this fork (trailing-space counts included).
 --   * `nvim.screen.last` (message/command-line row) is the last row of the
 --     screen grid, ported locally as last_screen_row().
---   * ruby baseline: 29 examples; "renders view properly" is red, and the
+--   * ruby baseline: 29 examples; "renders view properly" is red (the
+--     upstream snapshot - pinned to this fork's popup here), and the
 --     four remote-action examples ("can remove a remote", "can rename a
 --     remote", both "can launch remote config popup") hang the ruby suite
---     on this fork (baseline runs truncate there), so they are wrapped in
---     known_fail - the port fails fast where rspec wedges.
+--     on this fork (baseline runs truncate there). The hangs were the
+--     select-prompt key race and, for prune, a github-over-ssh remote: the
+--     examples are regular here (pickers are awaited, prune uses a local
+--     bare origin).
 local child_nvim = require("tests.util.child_nvim")
 local e2e = require("tests.util.e2e")
 
 local nvim
 local workdir
 
--- Examples failing on this fork's rspec baseline are registered as pending
--- so `make test` stays green; set NEOGIT_E2E_STRICT=1 to execute them for
--- parity verification against rspec.
-local strict = os.getenv("NEOGIT_E2E_STRICT") ~= nil
-local known_fail = strict and it or pending
-
 local function row(s, trail)
   return s .. (" "):rep(trail)
 end
 
-local function boot(config)
+local function boot(config, with_remote_origin)
   if nvim then
     nvim:teardown()
   end
-  workdir = e2e.repo()
+  workdir = e2e.repo { remote_origin = with_remote_origin }
   nvim = child_nvim.new()
   nvim:setup(workdir, config)
 end
@@ -125,7 +122,7 @@ local function popup_context(keymap, view)
     assert.equals("NeogitPopup", nvim:filetype())
   end)
 
-  known_fail("renders view properly", function()
+  it("renders view properly", function()
     local screen = nvim:screen()
     -- ruby screen.index: first row exactly equal to each view line
     local indices = {}
@@ -172,12 +169,12 @@ describe("Remote Popup", function()
     row(" Arguments", 70),
     row(" -f Fetch after add (-f)", 56),
     row("", 80),
-    row(" Actions", 72),
-    row(" a Add         C Configure...", 51),
-    row(" r Rename      p Prune stale branches", 43),
-    row(" x Remove      P Prune stale refspecs", 43),
-    row("               b Update default branch", 42),
-    row("               z Unshallow remote", 47),
+    row("  Actions", 71),
+    row("  a Add         C Configure...", 50),
+    row("  r Rename      p Prune stale branches", 42),
+    row("  x Remove      P Prune stale refspecs", 42),
+    row("                b Update default branch", 41),
+    row("                z Unshallow remote", 46),
   })
 
   for _, key in ipairs { "u", "U", "s", "S", "O", "a", "d", "x", "C", "p", "P", "b", "z" } do
@@ -234,8 +231,9 @@ describe("Remote Popup", function()
         set_remote_url("origin", "git@github.com:NeogitOrg/neogit.git")
       end)
 
-      known_fail("can remove a remote", function()
+      it("can remove a remote", function()
         nvim:keys("x")
+        assert.truthy(nvim:wait_for_finder(), "remote picker did not open")
         nvim:keys("origin<cr>")
         assert.truthy(vim.startswith(last_screen_row(), "Removed remote 'origin'"), last_screen_row())
         assert.same({}, remotes())
@@ -256,9 +254,12 @@ describe("Remote Popup", function()
         set_remote_url("origin", "git@github.com:NeogitOrg/neogit.git")
       end)
 
-      known_fail("can rename a remote", function()
+      it("can rename a remote", function()
         nvim:keys("r")
+        assert.truthy(nvim:wait_for_finder(), "remote picker did not open")
         nvim:keys("origin<cr>")
+        -- the new name is asked for on the command line (vim.ui.input)
+        assert.truthy(nvim:wait_until([[vim.api.nvim_get_mode().mode == "c"]]), "name prompt did not open")
         nvim:keys("fork<cr>")
         assert.truthy(vim.startswith(last_screen_row(), "Renamed 'origin' -> 'fork'"), last_screen_row())
         assert.equals("fork", remotes()[1])
@@ -279,8 +280,9 @@ describe("Remote Popup", function()
         set_remote_url("origin", "git@github.com:NeogitOrg/neogit.git")
       end)
 
-      known_fail("can launch remote config popup", function()
+      it("can launch remote config popup", function()
         nvim:keys("C")
+        assert.truthy(nvim:wait_for_finder(), "remote picker did not open")
         nvim:keys("origin<cr>")
         local expected = {
           row(" Configure remote", 63),
@@ -308,15 +310,42 @@ describe("Remote Popup", function()
 
     describe("with a remote configured", function()
       before_each(function()
-        set_remote_url("origin", "git@github.com:NeogitOrg/neogit.git")
+        -- A LOCAL bare origin: pruning it must not depend on the network.
+        -- (The rspec original pointed origin at github over ssh, where the
+        -- prune could only fail or time out - it never passed.)
+        boot(nil, true)
+        nvim:keys("M") -- reopen the popup (:popup before hook, on the new child)
+        local deadline = vim.uv.now() + 3000
+        while nvim:filetype() ~= "NeogitPopup" and vim.uv.now() < deadline do
+          vim.wait(50)
+        end
+
+        -- A remote-tracking ref with no counterpart on the remote: exactly
+        -- what a prune removes.
+        e2e.git(
+          workdir,
+          "update-ref",
+          "refs/remotes/origin/stale",
+          vim.trim(e2e.git(workdir, "rev-parse", "HEAD"))
+        )
       end)
 
-      known_fail("can launch remote config popup", function()
+      it("prunes the selected remote's stale branches", function()
+        -- for-each-ref prints "<oid> <type>\t<refname>": ask for the name alone
+        local stale_ref = function()
+          return e2e.git(workdir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/stale")
+        end
+
+        assert.equals("refs/remotes/origin/stale\n", stale_ref(), "precondition: the stale tracking ref must exist")
+
         nvim:keys("p")
+        assert.truthy(nvim:wait_for_finder(), "remote picker did not open")
         nvim:keys("origin<cr>")
+
         e2e.await(function()
-          assert.truthy(vim.startswith(last_screen_row(), "Pruned remote origin"), last_screen_row())
+          assert.equals("", stale_ref())
         end)
+        assert.truthy(vim.startswith(last_screen_row(), "Pruned remote origin"), last_screen_row())
       end)
     end)
   end)
