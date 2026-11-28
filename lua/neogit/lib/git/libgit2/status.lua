@@ -1,11 +1,12 @@
--- libgit2 twin of git.status.update_status: fills state.{staged,unstaged,untracked}
--- from one git_status_list_new pass, matching porcelain-v2 item semantics.
+-- libgit2 implementation of git.status.update_status: fills
+-- state.{staged,unstaged,untracked} from one git_status_list_new pass,
+-- matching porcelain-v2 item semantics.
 --
--- Divergences from the CLI backend (by design, migration spec §3.2):
+-- Notes:
 --   * worktree renames are reported as a single "R" item with original_name
---     (rich model); the CLI backend shows "D" + "?" as two items
---   * submodule flags (item.submodule) are not populated (submodules stay
---     out of scope)
+--     (rich model); `git status --porcelain` would show "D" + "?" as two items
+--   * conflicted paths get their unmerged code from the index stages
+--     (UU/AA/DD/... exactly like wt-status)
 local git2 = require("neogit.lib.git2")
 local bit = require("bit")
 local ffi = require("ffi")
@@ -164,12 +165,12 @@ local function submodule_flags(repo, path)
   }
 end
 
----update_status twin. Signature matches the update_* contract plus ctx.
+---update_status: signature matches the update_* contract plus ctx.
 ---
 ---Failure contract: every fallible call (repo open, status list) happens
----BEFORE any state mutation and raises on failure, so Repo:tasks can log
----the error and re-run this module on the CLI backend with the previous
----state (and its diff caches) intact.
+---BEFORE any state mutation and raises on failure, so a failed pass leaves
+---the previous state - and its diff caches - intact. The error then surfaces
+---as a failed refresh task.
 ---@param state NeogitRepoState
 ---@param filter table
 ---@param ctx { repo: table? }?
@@ -177,8 +178,8 @@ function M.update_status(state, filter, ctx)
   local status = require("neogit.lib.git.status")
 
   -- Populated inside the git2.run callback below; applied to items after
-  -- the executor returns (see the attach comment at the end of the twin).
-  local numstat = { enabled = false }
+  -- the executor returns (see the attach comment at the end).
+  local numstat = {}
 
   git2.run(function()
     local repo = (ctx and ctx.repo) or git2.open_repo(worktree_root(), true)
@@ -254,8 +255,13 @@ function M.update_status(state, filter, ctx)
         return ("%o"):format(tonumber(delta_file.mode) or 0)
       end
 
+      -- An unmerged path carries CONFLICTED on both of its deltas. Its only
+      -- listing is the unmerged row on the worktree side below, like git's
+      -- single `u` record - never a staged item.
+      local conflicted = bit.band(flags, lg2.GIT_STATUS.CONFLICTED) ~= 0
+
       -- staged side (head -> index)
-      if h2i ~= nil then
+      if h2i ~= nil and not conflicted then
         local name = ffi.string(h2i.new_file.path)
         local orig = nil
         local dm = delta_names[tonumber(h2i.status)]
@@ -314,9 +320,10 @@ function M.update_status(state, filter, ctx)
               name
             )
           )
-        elseif bit.band(flags, lg2.GIT_STATUS.CONFLICTED) ~= 0 then
+        elseif conflicted then
           local idx = ensure_index()
           local mode = idx and conflict_mode(idx, name) or "UU"
+          -- No file_mode: an unmerged path has stages, not one index mode.
           table.insert(
             state.unstaged.items,
             status.internal.update_file(
@@ -326,7 +333,7 @@ function M.update_status(state, filter, ctx)
               mode,
               name,
               nil,
-              wt_file_mode,
+              nil,
               submodule
             )
           )
@@ -363,20 +370,18 @@ function M.update_status(state, filter, ctx)
 
     lg2.C.git_status_list_free(list[0])
 
-    -- Per-file +N/-M counts in-process (replaces the two `git diff
-    -- --numstat` spawns the CLI attach makes): build the same two diffs
+    -- Per-file +N/-M counts in-process: build the same two diffs
     -- (HEAD-tree <-> index, index <-> workdir), run rename detection to
     -- match the status deltas, then take whole-patch line stats. Binary
-    -- deltas are skipped (CLI numstat prints "-" for them). Failure is
-    -- tolerated: nil maps leave item.stats unset, like a failed CLI numstat.
+    -- deltas are skipped (numstat prints "-" for them). Failure is
+    -- tolerated: item.stats then stays unset.
     if config.values.status.file_line_counts then
-      numstat.enabled = true
       local ok, unstaged_counts, staged_counts = pcall(numstat_maps, repo, lg2)
       if ok then
         numstat.unstaged = unstaged_counts
         numstat.staged = staged_counts
       else
-        numstat.failed = tostring(unstaged_counts)
+        logger.debug(("[LG2:STATUS]: in-process line counts failed: %s"):format(tostring(unstaged_counts)))
       end
     end
   end)
@@ -387,27 +392,19 @@ function M.update_status(state, filter, ctx)
   -- git2.run seam (git2.lua, "Executor seam") currently executes its
   -- callback synchronously on the main thread, but reserves a uv.new_work
   -- replacement that would run the callback in a worker thread -- where
-  -- neither vim APIs nor (now) any CLI numstat fallback would be safe.
-  -- In-process counts computed inside the callback survive that move.
-  if not numstat.enabled then
-    return
+  -- neither vim APIs nor any CLI fallback would be safe. In-process counts
+  -- computed inside the callback survive that move.
+  for _, item in ipairs(state.unstaged.items) do
+    item.stats = numstat.unstaged and numstat.unstaged[item.name] or nil
   end
-
-  if numstat.failed then
-    status.attach_file_stats(state)
-  else
-    for _, item in ipairs(state.unstaged.items) do
-      item.stats = numstat.unstaged[item.name]
-    end
-    for _, item in ipairs(state.staged.items) do
-      item.stats = numstat.staged[item.name]
-    end
+  for _, item in ipairs(state.staged.items) do
+    item.stats = numstat.staged and numstat.staged[item.name] or nil
   end
 end
 
--- Quick checks replacing the porcelain scans in anything_staged/unstaged.
--- Returns nil (not false) when libgit2 cannot serve the query, so callers
--- can distinguish "no changes" from "unknown" and fall back to the CLI.
+-- Quick checks behind anything_staged/unstaged.
+-- Returns nil (not false) when the repository cannot be opened, so callers
+-- can distinguish "no changes" from "unknown".
 local function any_worktree_change(repo, staged)
   local lg2 = git2.binding.libgit2()
   local ffi = require("ffi")
@@ -458,16 +455,14 @@ local function any_worktree_change(repo, staged)
   return found
 end
 
----nil when libgit2 could not serve the query (dispatcher falls back to CLI).
----@return boolean?
+---@return boolean? nil when the repository cannot be opened
 function M.anything_staged()
   return git2.with_repo(worktree_root(), function(repo)
     return any_worktree_change(repo, true)
   end)
 end
 
----nil when libgit2 could not serve the query (dispatcher falls back to CLI).
----@return boolean?
+---@return boolean? nil when the repository cannot be opened
 function M.anything_unstaged()
   return git2.with_repo(worktree_root(), function(repo)
     return any_worktree_change(repo, false)

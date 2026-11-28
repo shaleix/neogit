@@ -4,7 +4,7 @@ local util = require("neogit.lib.util")
 local config = require("neogit.config")
 local event = require("neogit.lib.event")
 local notification = require("neogit.lib.notification")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_stash = require("neogit.lib.git.libgit2.stash")
 
 ---@class NeogitGitStash
 local M = {}
@@ -126,13 +126,9 @@ function M.drop(stash)
   event.send("Stash", { success = result:success() })
 end
 
+---@return string[] `stash@{N}: message` lines; empty with no stashes (or when the repository cannot be opened)
 function M.list()
-  local result, served = libgit2.twin("query_stash_list", "stash", "list", "warn")
-  if served then
-    return result
-  end
-
-  return git.cli.stash.args("list").call({ hidden = true }).stdout
+  return lg2_stash.list() or {}
 end
 
 function M.rename(stash)
@@ -157,32 +153,10 @@ end
 ---@field message string the message associated with each stash.
 
 function M.register(meta)
-  ---Parse one `git stash list --format=%gd%x1f%H%x1f%gs` line into a stash
-  ---entry (single spawn for the whole list).
-  local function parse_stash_line(line)
-    local ref, oid, message = line:match("stash@{(%-?%d*)}\031([0-9a-f]+)\031(.*)")
-    local idx = tonumber(ref)
-    if not idx or not oid or not message then
-      return nil
-    end
-
-    return {
-      idx = idx,
-      message = message,
-      oid = oid,
-      name = ("stash@{%d}: %s"):format(idx, message),
-    }
-  end
-
   meta.update_stashes = function(state)
-    -- libgit2 twin: one foreach, oids included at no extra cost
-    local entries, served = libgit2.twin("query_stash_list", "stash", "list_detailed", "warn")
-
-    if not served then
-      -- CLI fallback: ONE spawn resolves index, oid and subject together
-      local lines = git.cli.stash.args("list", "--format=%gd%x1f%H%x1f%gs").call({ hidden = true }).stdout
-      entries = util.filter_map(lines, parse_stash_line)
-    end
+    -- One git_stash_foreach pass, oids included at no extra cost. Empty
+    -- when there are no stashes or the repository cannot be opened.
+    local entries = lg2_stash.list_detailed() or {}
 
     state.stashes.items = util.map(entries, function(entry)
       ---@class StashItem

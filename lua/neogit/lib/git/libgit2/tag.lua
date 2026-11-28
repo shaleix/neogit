@@ -1,5 +1,6 @@
--- libgit2 twin of `git describe --long --tags HEAD` (update_tags):
--- find the nearest tag reachable from HEAD and count the distance.
+-- libgit2 implementation of `git describe --long --tags HEAD` (update_tags):
+-- find the nearest tag reachable from HEAD and count the distance. nil name
+-- when no tag is reachable.
 -- libgit2 has no git_describe binding here, so this walks manually - fine for
 -- the handful of tags typical repos carry.
 local git2 = require("neogit.lib.git2")
@@ -10,7 +11,7 @@ local function worktree_root()
   return require("neogit.lib.git").repo.worktree_root
 end
 
----@return string? tag_name
+---@return string? tag_name nil when no tag is reachable from HEAD (or the repository cannot be opened)
 ---@return number? distance
 ---@return string? oid of the tagged commit
 function M.describe()

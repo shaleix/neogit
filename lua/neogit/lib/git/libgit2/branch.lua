@@ -1,13 +1,15 @@
--- libgit2 twins for git.branch read queries: current branch, existence, and
--- the branch listings used by fuzzy finders (zero-spawn interactions).
+-- libgit2 implementation of git.branch read queries: the branch status
+-- behind the Head Line, the current branch, existence checks, and the
+-- branch listings used by fuzzy finders.
 --
--- Failure contract: twins return nil (or raise, where nil is a legitimate
--- answer) when libgit2 cannot serve the query; the CLI-side dispatchers in
--- git/branch.lua detect that and fall back to the CLI backend.
+-- Failure contract: a repository that cannot be opened yields the neutral
+-- answer (nil for "current branch"/"exists", the empty status, no
+-- branches) - the same answer the git CLI gives outside a repository. Only
+-- an unexpected mid-query failure raises.
 local config = require("neogit.config")
 local git2 = require("neogit.lib.git2")
 local logger = require("neogit.logger")
-local sort_refs = require("neogit.lib.git.libgit2").sort_refs
+local sort_refs = git2.sort_refs
 
 local M = {}
 
@@ -24,13 +26,14 @@ local function current_branch(repo)
   return ref:shorthand()
 end
 
----BranchStatus twin matching git.branch.status()'s shape
----({ ab, detached, oid, head, upstream }), killing the `status -b` spawn.
+---BranchStatus in the shape git.branch.status() returns
+---({ ab, detached, oid, head, upstream }). An unopenable repository yields
+---the empty status rather than nil: callers index the fields unconditionally.
 ---@return table
 function M.status()
-  return git2.with_repo(worktree_root(), function(repo)
-    local out = { ab = nil, detached = false, oid = nil, head = nil, upstream = nil }
+  local out = { ab = nil, detached = false, oid = nil, head = nil, upstream = nil }
 
+  git2.with_repo(worktree_root(), function(repo)
     local head_ref = repo:head()
     if not head_ref then
       -- unborn HEAD: report the branch name with the "(initial)" oid, like porcelain
@@ -43,7 +46,7 @@ function M.status()
       end
 
       out.oid = "(initial)"
-      return out
+      return
     end
 
     if head_ref.name == "HEAD" then
@@ -72,15 +75,14 @@ function M.status()
         end
       end
     end
-
-    return out
   end)
+
+  return out
 end
 
----Current branch shorthand, or nil on detached/unborn HEAD.
+---Current branch shorthand, or nil on detached/unborn HEAD (also nil when
+---the repository cannot be opened).
 ---Mirrors git.branch.current()'s state-first contract.
----Raises when the repository cannot be opened (nil is a legitimate
----"detached" answer here, so failures must be distinguishable).
 ---@return string?
 function M.current()
   local cached = require("neogit.lib.git").repo.state.head.branch
@@ -88,12 +90,7 @@ function M.current()
     return cached
   end
 
-  local repo = git2.open_repo(worktree_root(), true)
-  if not repo then
-    error(("libgit2: cannot open repository at %q"):format(worktree_root()))
-  end
-
-  return current_branch(repo)
+  return git2.with_repo(worktree_root(), current_branch)
 end
 
 ---Full ref name of the current branch ("refs/heads/<name>"), nil when detached.
@@ -105,9 +102,9 @@ function M.current_full_name()
   end
 end
 
----Does a local branch exist? Returns nil when libgit2 cannot answer
----(repo open failure or an unexpected lookup error), so the dispatcher
----can fall back to the CLI instead of reporting a false negative.
+---Does a local branch exist? Returns nil when it cannot be answered (repo
+---open failure or an unexpected lookup error) rather than reporting a false
+---negative; git.branch.exists reads that as false.
 ---@param branch string
 ---@return boolean?
 function M.exists(branch)
@@ -139,8 +136,7 @@ end
 local function list_branches(repo, locals, remotes, include_current, sortby)
   local branches, err = repo:branches(locals, remotes)
   if not branches then
-    -- iterator creation failed: raise so the dispatcher degrades to CLI
-    -- instead of showing an empty fuzzy finder
+    -- iterator creation failed: raise instead of showing an empty fuzzy finder
     local msg = git2.git_result(err, "").message
     error(("libgit2: branch iterator failed (code %s): %s"):format(tostring(err), msg))
   end
@@ -153,7 +149,7 @@ local function list_branches(repo, locals, remotes, include_current, sortby)
     local is_local = b.type == 1
     local name = b.shorthand
 
-    -- Skip remote HEAD symrefs ("origin/HEAD"), mirroring parse_branches.
+    -- Skip remote HEAD symrefs ("origin/HEAD").
     if name and not name:match("/HEAD$") then
       if include_current or name ~= current or not is_local then
         local entry = { name = name, time = nil }
@@ -186,8 +182,8 @@ local function list_branches(repo, locals, remotes, include_current, sortby)
   return names
 end
 
--- Listings return nil when the repository cannot be opened, and raise when
--- the branch iterator fails; both cases make the CLI dispatcher fall back.
+-- Listings return nil when the repository cannot be opened (git.branch reads
+-- that as "no branches"), and raise when the branch iterator fails.
 
 ---@param include_current? boolean
 ---@return string[]?

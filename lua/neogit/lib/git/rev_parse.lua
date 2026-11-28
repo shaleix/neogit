@@ -1,14 +1,12 @@
 local git = require("neogit.lib.git")
 local util = require("neogit.lib.util")
-local backend = require("neogit.lib.git.backend")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_rev_parse = require("neogit.lib.git.libgit2.rev_parse")
 
 ---@class NeogitGitRevParse
 local M = {}
 
 ---@param oid string
----@return string
----@async
+---@return string|nil nil when the oid does not resolve
 M.abbreviate_commit = util.memoize(function(oid)
   assert(oid, "Missing oid")
 
@@ -16,36 +14,18 @@ M.abbreviate_commit = util.memoize(function(oid)
     return "(initial)"
   end
 
-  local abbrev, served = libgit2.twin("query_abbreviate_commit", "rev_parse", "abbreviate", "debug", oid)
-  if served then
-    return abbrev
-  end
-
-  return git.cli["rev-parse"].short.args(oid).call({ hidden = true, ignore_error = true }).stdout[1]
+  return lg2_rev_parse.abbreviate(oid)
 end, { timeout = math.huge })
 
+---Resolve a revspec to a full oid; nil when it does not resolve.
 ---@param rev string
----@return string
----@async
+---@return string|nil
 function M.oid(rev)
-  local oid, served = libgit2.twin("query_rev_parse", "rev_parse", "oid", "debug", rev)
-  if served then
-    return oid
-  end
-
-  -- On the twin fallback path use --verify: it keeps the "unresolvable spec
-  -- => nil" contract (plain rev-parse would echo the failed spec back on
-  -- stdout).
-  if backend.capability("query_rev_parse") == "libgit2" then
-    return git.cli["rev-parse"].verify.args(rev).call({ hidden = true, ignore_error = true }).stdout[1]
-  end
-
-  return git.cli["rev-parse"].args(rev).call({ hidden = true, ignore_error = true }).stdout[1]
+  return lg2_rev_parse.oid(rev)
 end
 
 ---@param rev string
----@return string
----@async
+---@return string|nil
 function M.verify(rev)
   return git.cli["rev-parse"].verify.abbrev_ref
     .args(rev)
@@ -53,7 +33,7 @@ function M.verify(rev)
 end
 
 ---@param rev string
----@return string
+---@return string|nil
 function M.full_name(rev)
   return git.cli["rev-parse"].verify.symbolic_full_name
     .args(rev)

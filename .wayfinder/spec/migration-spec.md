@@ -179,3 +179,10 @@ fork 无绿基线(rspec 存在 25–26 个预存失败,`ci-baseline` 分支证�
 - 首绿数据:stable CLI 25 / libgit2 25;nightly CLI 26 / libgit2 25(libgit2 反而少一个)——**无后端特有失败**,plenary(含 twins spec)全绿
 - 差分守护在合入前共抓出并修复 4 个真实回归:status 条目 file_mode 空缺、submodule 标志空缺(含 bit12 实测纠偏)、以及 generate_patch 裸补丁的三层格式不兼容(缺 `diff --git` 头 / `+0,N` 起始行 / 新文件旧侧 `--- a/`)——后者连带修掉两个 Lua 模式陷阱(`-` 为懒惰量词需转义 `%-%-git`;`+++` 行需行锚定)
 - fork 上 push 事件不触发 workflow(原因未明),CI 依赖 `workflow_dispatch` 手动点火
+
+## 附录 F:读路径只支持 libgit2(2026-11-28)——CLI 读后端与降级路径移除
+
+- **决策与理由**见 [ADR-0005](../adr/0005-libgit2-only-read-backend.md)。本 spec 的 §3.1(auto 切换)、§6 的「双后端双跑」与 §7(回退与灰度,「降级是一等公民」)自此**失效**;§2 的写路径边界、§3.3 刷新模型(ADR-0004)与 §3.4 写路径边界表继续有效。附录 A–E 是历史记录,保持原样。
+- **移除**:`backend.lua`、`backend_stats.lua`、twin 分发器与能力表、`git_backend` 配置、已迁移读操作的 CLI 实现;CI 的 CLI 对照腿与差分守护。
+- **保留**:git CLI 基础设施(写命令、交互流程)与长尾读的 CLI 实现(diff、reflog、带过滤的 log、`show`、`for-each-ref` 富格式、仓库发现)——它们是唯一实现,不是降级路径。
+- **测试矩阵**收缩为单后端;twins 对等测试继续以真实 git 命令为基准,状态夹具测试(`parser_fixtures_spec`)改指向 libgit2 实现,并借此修掉冲突文件被重复列为「已暂存」的缺陷。

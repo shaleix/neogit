@@ -2,7 +2,7 @@ local git = require("neogit.lib.git")
 local config = require("neogit.config")
 local record = require("neogit.lib.record")
 local util = require("neogit.lib.util")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_refs = require("neogit.lib.git.libgit2.refs")
 
 ---@class NeogitGitRefs
 local M = {}
@@ -18,15 +18,12 @@ end)
 
 ---@return string[]
 function M.list(namespaces, format, sortby)
-  -- The twin mirrors only the default listing (refname format, sorted by
-  -- config.sort_branches). An explicit format OR sortby must stay on the
-  -- CLI: the twin honors neither, and silently ignoring the caller's sort
-  -- order is worse than one spawn.
+  -- The libgit2 listing covers only the default shape (refname format,
+  -- sorted by config.sort_branches). An explicit format OR sortby goes to
+  -- `git for-each-ref`: the in-process listing honors neither, and silently
+  -- ignoring the caller's sort order is worse than one spawn.
   if not format and not sortby then
-    local result, served = libgit2.twin("query_refs_listing", "refs", "list", "debug", namespaces)
-    if served then
-      return result
-    end
+    return lg2_refs.list(namespaces) or {}
   end
 
   local filter = util.map(namespaces or {}, function(namespace)

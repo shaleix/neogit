@@ -1,5 +1,5 @@
--- libgit2 twin of git.remote.list (the `git remote` spawn cached per process
--- on the CLI path; zero-spawn here).
+-- libgit2 implementation of git.remote.list (in-process; the module
+-- memoizes the result per process).
 local git2 = require("neogit.lib.git2")
 local logger = require("neogit.logger")
 
@@ -9,9 +9,8 @@ local function worktree_root()
   return require("neogit.lib.git").repo.worktree_root
 end
 
----Returns nil when libgit2 cannot serve the listing (repo open failure or
----remote_list error), so the CLI dispatcher can fall back instead of
---- reporting "no remotes" for a repository that has some.
+---Returns nil when the repository cannot be opened or remote_list fails
+---(logged) - git.remote.list then reads as "no remotes".
 ---@return string[]?
 function M.list()
   return git2.with_repo(worktree_root(), function(repo)

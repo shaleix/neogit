@@ -1,6 +1,6 @@
 local git = require("neogit.lib.git")
 local util = require("neogit.lib.util")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_remote = require("neogit.lib.git.libgit2.remote")
 
 ---@class NeogitGitRemote
 local M = {}
@@ -61,14 +61,9 @@ function M.prune(name)
   return git.cli.remote.prune.args(name).call():success()
 end
 
----@return string[]
+---@return string[] remote names; empty with none configured (or when the repository cannot be opened)
 M.list = util.memoize(function()
-  local result, served = libgit2.twin("query_remote_list", "remote", "list", "warn")
-  if served then
-    return result
-  end
-
-  return git.cli.remote.call({ hidden = true }).stdout
+  return lg2_remote.list() or {}
 end)
 
 ---Refs advertised by a remote (`git ls-remote <remote>`), split to the ref

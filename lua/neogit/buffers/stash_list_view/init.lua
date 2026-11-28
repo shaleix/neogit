@@ -39,6 +39,9 @@ function M:open()
     header = "Stashes (" .. #self.stashes .. ")",
     scroll_header = true,
     kind = config.values.stash.kind,
+    -- clean gutter: no signs here; folds exist but the e2e spec pins the
+    -- current no-gutter rendering, so keep just the sign fix for now
+    sign_column = "no",
     context_highlight = true,
     active_item_highlight = true,
     mappings = {

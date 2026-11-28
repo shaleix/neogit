@@ -1,6 +1,6 @@
--- libgit2 twins for git.log: `message` (the `log -1 --format=%s` spawn killed
--- by P0's dedup, now taken off the spawn list entirely) and the
--- `update_recent` refresh task.
+-- libgit2 implementation of git.log: `message`, the `update_recent`
+-- refresh task, and the in-process log listing behind git.log.list for the
+-- query shapes it can walk (revspec / max-count / order).
 local config = require("neogit.config")
 local state = require("neogit.lib.state")
 local git2 = require("neogit.lib.git2")
@@ -27,7 +27,7 @@ function M.message(commit)
 end
 
 --------------------------------------------------------------------------------
--- update_recent twin
+-- update_recent
 --------------------------------------------------------------------------------
 
 ---Humanized relative date in git's `%cr` format ("2 hours ago",
@@ -152,12 +152,13 @@ local function decoration_map(repo)
   return map
 end
 
----update_recent twin: fill state.recent.items via revwalk + decorations.
+---update_recent: fill state.recent.items via revwalk + decorations.
 ---Signature matches the update_* contract plus the per-cycle context.
 ---
----Failure contract: like the status twin, every fallible call happens
----before state mutation and raises on failure, so Repo:tasks can degrade
----this module to the CLI backend for the cycle.
+---Failure contract: like the status implementation, every fallible call
+---happens before state mutation and raises on failure, so a failed pass
+---leaves the previous state intact and the error surfaces as a failed
+---refresh task.
 ---@param repo_state NeogitRepoState
 ---@param _filter table?
 ---@param ctx { repo: table? }? per-refresh repository handle
@@ -171,8 +172,8 @@ function M.update_recent(repo_state, _filter, ctx)
   local order = state.get({ "NeogitMarginPopup", "-order" }, config.values.commit_order)
 
   git2.run(function()
-    -- Failure contract: prove the libgit2 handle works before mutating
-    -- state, so Repo:tasks can degrade this module to the CLI backend.
+    -- Failure contract: prove the repository can be opened before mutating
+    -- state, so a failed pass leaves the previous state intact.
     local repo = (ctx and ctx.repo) or git2.open_repo(worktree_root(), true)
     if not repo then
       error(("libgit2: cannot open repository at %q"):format(worktree_root()))
@@ -195,7 +196,7 @@ function M.update_recent(repo_state, _filter, ctx)
 end
 
 --------------------------------------------------------------------------------
--- log.list twin (records via revwalk; graph delegated to the shared helpers)
+-- log.list (records via revwalk; graph delegated to the shared helpers)
 --------------------------------------------------------------------------------
 
 ---RFC2822 date like git's %aD/%cD ("Sun, 20 Sep 2026 17:49:39 +0800").
@@ -206,7 +207,8 @@ local function rfc2822(time, offset_minutes)
   return ("%s %s%02d%02d"):format(utc, sign, math.floor(abs / 60), abs % 60)
 end
 
----Which option shapes the twin can serve; anything else falls back to CLI.
+---Which option shapes libgit2 can walk in-process; anything else runs
+---`git log` instead (see git.log.list).
 ---A single rev spec ("HEAD", an oid, "@{upstream}") or one range
 ---("A..B", "..B", "A..") is accepted alongside the known flags.
 ---@param options string[]
@@ -258,7 +260,7 @@ local function subject_and_body(raw)
 end
 
 ---Length of this repository's abbreviated OIDs (git's own auto-sizing),
----from HEAD's short id. Zero-spawn under the libgit2 backend.
+---from HEAD's short id, read in-process.
 ---@return number
 function M.abbrev_size()
   return git2.with_repo(worktree_root(), function(repo)
@@ -427,9 +429,9 @@ function M.list(options, graph, files, graph_color)
   end)
 
   if records == nil then
-    -- repository open failed (logged in git2.open_repo): return nil so the
-    -- CLI dispatcher in git/log.lua falls back instead of silently serving
-    -- an empty log view
+    -- repository open failed (logged in git2.open_repo): return nil so
+    -- git.log.list runs `git log` instead of silently serving an empty
+    -- log view
     return nil
   end
 

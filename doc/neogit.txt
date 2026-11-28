@@ -82,6 +82,14 @@ Git beginners and experts alike."
 Though not yet feature complete, our goal is to bring the Magit git experience
 to Neovim users.
 
+REQUIREMENTS
+
+Neovim 0.10 or later, the `git` command-line tool, and a system libgit2
+shared library (1.7 through 1.9). Neogit reads repository state in-process
+through libgit2, so the library is required: without it Neogit refuses to open
+and says how to install it (or how to point `libgit2_path` at it). Write
+operations and interactive flows still run the `git` command line.
+
 ==============================================================================
 STATUS BUFFER HEAD LINE        *neogit_head_line* *neogit_repository_details_buffer*
 
@@ -114,13 +122,9 @@ diffs. The buffer is a snapshot - it never refreshes; close it with `q` or
     disable_signs = false,
     -- Path to git executable. Defaults to "git". Can be used to specify a custom git binary or wrapper script.
     git_executable = "git",
-    -- Which backend executes git operations:
-    --   "auto"    probe for a usable system libgit2 and use it, falling back to the git CLI
-    --   "libgit2" require libgit2 (errors when unavailable)
-    --   "cli"     always use the git CLI
-    git_backend = "auto",
-    -- Explicit path/soname for the libgit2 shared library, overriding the built-in
-    -- soname candidate sequence (e.g. "/opt/homebrew/lib/libgit2.dylib").
+    -- Explicit path/soname for the libgit2 shared library (required; 1.7-1.9),
+    -- overriding the built-in soname candidate sequence
+    -- (e.g. "/opt/homebrew/lib/libgit2.dylib").
     libgit2_path = nil,
     -- Icons shown before status section titles (nerd font); set an entry to nil to disable it.
     icons = {

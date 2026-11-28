@@ -243,6 +243,37 @@ function M.probe(opts)
 end
 
 --------------------------------------------------------------------------------
+-- Availability
+--------------------------------------------------------------------------------
+
+---Why libgit2 cannot be used, with install hints; nil when it can. libgit2 is
+---a hard requirement: nothing falls back to the git CLI when it is missing.
+---@return string?
+function M.unavailable_message()
+  local probe = M.probe()
+  if probe.available then
+    return nil
+  end
+
+  return ("neogit requires libgit2 1.%d or later (1.x only), but %s."):format(M.MINIMUM[2], probe.reason)
+    .. "\nInstall it (e.g. `apt install libgit2-1.9` / `brew install libgit2`)"
+    .. " or set `libgit2_path` to the library."
+end
+
+---Raise a clear error unless a usable libgit2 is loaded. Every FFI entry
+---point goes through here, so a missing library surfaces once, with the
+---reason, instead of a raw ffi.load failure deep inside a caller.
+---@return { available: boolean, version?: string, major?: integer, minor?: integer, rev?: integer, path?: string, reason?: string, tried?: string[] }
+function M.assert_available()
+  local message = M.unavailable_message()
+  if message then
+    error(message, 0)
+  end
+
+  return M.probe()
+end
+
+--------------------------------------------------------------------------------
 -- Executor seam + error mapping + repository access
 --------------------------------------------------------------------------------
 
@@ -281,6 +312,7 @@ end
 ---@return table? repository git2.Repository
 ---@return integer? err
 function M.open_repo(path, search)
+  M.assert_available()
   ensure_extra_cdefs()
   local git2 = vendored_require("core.git2")
   local repo, err = git2.Repository.open(path, search)
@@ -336,7 +368,9 @@ function M.oid_hex(oid_cdata)
   return ffi.string(lg2.C.git_oid_tostr_s(oid_cdata))
 end
 
----Resolve a revspec and look up the resulting commit.
+---Resolve a revspec and look up the resulting commit. An annotated tag
+---resolves to the tag object itself; it is peeled to the commit it points
+---at - the commit `git log -1 <tag>` reports.
 ---@param repo table git2.Repository wrapper
 ---@param spec string revspec
 ---@return table? commit git2.Commit wrapper
@@ -346,9 +380,19 @@ function M.commit_of(repo, spec)
     return nil
   end
 
-  local oid = M.binding.git2().ObjectId.from_string(hex)
-  local commit = repo:commit_lookup(oid)
-  return commit
+  local git2mod = M.binding.git2()
+  local commit = repo:commit_lookup(git2mod.ObjectId.from_string(hex))
+  if commit then
+    return commit
+  end
+
+  hex = M.oid_of(repo, spec .. "^{commit}")
+  if not hex then
+    return nil
+  end
+
+  local peeled = repo:commit_lookup(git2mod.ObjectId.from_string(hex))
+  return peeled
 end
 
 ---Iterate all reference names in the repository, calling `fn(name)`.
@@ -372,6 +416,37 @@ function M.each_ref_name(repo, fn)
   end)
 
   cb:free()
+end
+
+--------------------------------------------------------------------------------
+-- Reference listing helper
+--------------------------------------------------------------------------------
+
+---Sort ref entries per a git `--sort` key. Entries carry `.name` (sort/display
+---name) and `.time` (peeled commit time, may be nil). Supports the keys in
+---practical use; anything else falls back to refname ascending.
+---@param entries { name: string, time: integer? }[]
+---@param sortby? string
+function M.sort_refs(entries, sortby)
+  local key = sortby or "-committerdate"
+
+  local comparators = {
+    ["-committerdate"] = function(a, b)
+      return (a.time or 0) > (b.time or 0)
+    end,
+    committerdate = function(a, b)
+      return (a.time or 0) < (b.time or 0)
+    end,
+    refname = function(a, b)
+      return a.name < b.name
+    end,
+    ["-refname"] = function(a, b)
+      return a.name > b.name
+    end,
+  }
+
+  table.sort(entries, comparators[key] or comparators.refname)
+  return entries
 end
 
 return M

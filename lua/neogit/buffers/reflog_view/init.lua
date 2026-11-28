@@ -58,7 +58,9 @@ function M:open(_)
     kind = config.values.reflog_view.kind,
     header = self.header,
     scroll_header = true,
-    status_column = not config.values.disable_signs and "" or nil,
+    -- clean gutter: no signs and no folds here, so drop the reserved sign
+    -- strip entirely
+    sign_column = "no",
     context_highlight = true,
     active_item_highlight = true,
     mappings = {

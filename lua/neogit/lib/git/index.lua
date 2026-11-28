@@ -2,7 +2,7 @@ local git = require("neogit.lib.git")
 local Path = require("neogit.lib.path")
 local util = require("neogit.lib.util")
 local GitResult = require("neogit.lib.git.result")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_index = require("neogit.lib.git.libgit2.index")
 
 ---@param path string
 ---@return string
@@ -92,12 +92,9 @@ end
 function M.apply(patch, opts)
   opts = opts or { reverse = false, cached = false, index = false }
 
-  -- Reverse application has no libgit2 equivalent: CLI only.
+  -- Reverse application has no libgit2 equivalent: it stays on the CLI.
   if not opts.reverse then
-    local result, served = libgit2.twin("index_write", "index", "apply_patch", "warn", patch, opts)
-    if served then
-      return result
-    end
+    return lg2_index.apply_patch(patch, opts) or GitResult.unavailable("apply patch")
   end
 
   local cmd = git.cli.apply
@@ -119,32 +116,17 @@ end
 
 ---@return GitResult
 function M.add(files)
-  local result, served = libgit2.twin("index_write", "index", "stage", "warn", files)
-  if served then
-    return result
-  end
-
-  return GitResult.from_process(git.cli.add.files(unpack(files)).call { await = true })
+  return lg2_index.stage(files) or GitResult.unavailable("stage")
 end
 
 ---@return GitResult
 function M.checkout(files)
-  local result, served = libgit2.twin("index_write", "index", "checkout_files", "warn", files)
-  if served then
-    return result
-  end
-
-  return GitResult.from_process(git.cli.checkout.files(unpack(files)).call { await = true })
+  return lg2_index.checkout_files(files) or GitResult.unavailable("checkout files")
 end
 
 ---@return GitResult
 function M.reset(files)
-  local result, served = libgit2.twin("index_write", "index", "reset_files", "warn", files)
-  if served then
-    return result
-  end
-
-  return GitResult.from_process(git.cli.reset.files(unpack(files)).call { await = true })
+  return lg2_index.reset_files(files) or GitResult.unavailable("reset files")
 end
 
 function M.reset_HEAD(...)

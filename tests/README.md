@@ -2,7 +2,8 @@
 
 ## Running Tests
 
-As a base requirement you must have `make` installed.
+As a base requirement you must have `make` installed, plus a system libgit2
+(1.7–1.9) — the plugin's read path runs through it.
 
 Once `make` is installed you can run tests by entering `make test` in the top level directory of Neogit into your command line.
 
@@ -55,13 +56,11 @@ replacement path for the Ruby suite:
   fork's baseline are registered via `known_fail` (pending) so `make test`
   stays green; run `NEOGIT_E2E_STRICT=1` to execute them for parity
   verification against rspec.
-- CI gates backend equivalence (cli vs libgit2) on this suite via
-  `NEOGIT_E2E_STRICT` differential runs. The historical ruby rspec suite has
+- The suite needs a system libgit2 (a hard requirement of the plugin: the
+  read path runs in-process through it). The historical ruby rspec suite has
   been removed from this fork; to port future upstream test changes, read the
   upstream file directly (`git show NeogitOrg/neogit:spec/<path>`) and follow
   the conventions above.
-- The harness honors `NEOGIT_GIT_BACKEND` (cli/auto/libgit2) exactly like the
-  rspec `:nvim` context does, so the same spec can gate both backends in CI.
 - Porting conventions (see `child_nvim.lua` header): rspec's `nvim.screen[n]`
   is 0-based — use row `n + 1` here; `move_to_line` keeps the ruby cursor
   quirk (`screen_row - 1`, which is exact on this fork because the banner

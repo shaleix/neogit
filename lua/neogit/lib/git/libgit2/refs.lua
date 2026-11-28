@@ -1,11 +1,11 @@
--- libgit2 twin of git.refs simple listings (refs.list family): the plain
--- refname listings behind fuzzy finders. Rich formats (list_parsed, head)
--- stay on the CLI backend.
+-- libgit2 implementation of the refs.list family: the plain refname
+-- listings behind fuzzy finders. Rich formats (list_parsed, heads) come
+-- from `git for-each-ref` (refs.lua).
 local config = require("neogit.config")
 local util = require("neogit.lib.util")
 local git2 = require("neogit.lib.git2")
 local logger = require("neogit.logger")
-local sort_refs = require("neogit.lib.git.libgit2").sort_refs
+local sort_refs = git2.sort_refs
 
 local M = {}
 
@@ -14,8 +14,9 @@ local function worktree_root()
 end
 
 ---List refs under the given namespaces, short names, config-sorted.
----Mirrors refs.M.list(namespaces) for the default %(refname) format.
----Returns nil when the repository cannot be opened (dispatcher falls back).
+---Mirrors the default %(refname) listing of refs.M.list(namespaces).
+---Returns nil when the repository cannot be opened (refs.list reads that
+---as "no refs").
 ---@param namespaces? string[] e.g. { "^refs/heads/" }
 ---@return string[]?
 function M.list(namespaces)

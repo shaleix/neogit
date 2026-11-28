@@ -229,7 +229,14 @@ function M:open(kind)
     name = "NeogitCommitView",
     filetype = "NeogitCommitView",
     kind = kind,
-    status_column = not config.values.disable_signs and "" or nil,
+    -- Reclaim the left gutter for the commit split. neogit forces
+    -- foldcolumn=0 on all its buffers, which (for statuscolumn plugins like
+    -- snacks.nvim, gated on `wo.foldcolumn ~= "0"`) disabled the user's fold
+    -- indicators here; and a reserved sign column (e.g. global
+    -- signcolumn=yes) rendered as a dead strip - this buffer has no signs.
+    -- no-sign + one-wide fold column keeps custom fold icons, drops the rest.
+    sign_column = "no",
+    fold_column = "1",
     context_highlight = not config.values.disable_context_highlighting and config.values.log_pager == nil,
     autocmds = {
       ["WinLeave"] = function()

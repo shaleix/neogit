@@ -1,7 +1,7 @@
 local git = require("neogit.lib.git")
 local client = require("neogit.client")
 local GitResult = require("neogit.lib.git.result")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_tag = require("neogit.lib.git.libgit2.tag")
 
 ---@class NeogitGitTag
 local M = {}
@@ -74,31 +74,15 @@ function M.message(tagname)
   return msg ~= "" and msg or nil
 end
 
-local tag_pattern = "(.-)%-([0-9]+)%-g%x+$"
-
 function M.register(meta)
   meta.update_tags = function(state)
+    -- No name = no tag is reachable from HEAD (or the repository could not
+    -- be opened): nothing to describe.
     state.head.tag = { name = nil, distance = nil, oid = nil }
 
-    -- multi-return twin: served is the LAST value
-    local name, distance, oid, served = libgit2.twin("query_describe", "tag", "describe", "none")
-    if served then
-      if name and distance then
-        state.head.tag = { name = name, distance = distance, oid = oid }
-      end
-      return
-    end
-
-    local tag = git.cli.describe.long.tags.args("HEAD").call({ hidden = true, ignore_error = true }).stdout
-    if #tag == 1 then
-      local tag, distance = tostring(tag[1]):match(tag_pattern)
-      if tag and distance then
-        state.head.tag = {
-          name = tag,
-          distance = tonumber(distance),
-          oid = git.rev_parse.oid(tag),
-        }
-      end
+    local name, distance, oid = lg2_tag.describe()
+    if name and distance then
+      state.head.tag = { name = name, distance = distance, oid = oid }
     end
   end
 end

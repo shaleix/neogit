@@ -95,6 +95,10 @@ function M:open()
     name = "NeogitRefsView",
     filetype = "NeogitRefsView",
     kind = config.values.refs_view.kind,
+    -- clean gutter: no signs to render, keep one-wide fold column for
+    -- statuscolumn plugins' fold indicators (see commit_view rationale)
+    sign_column = "no",
+    fold_column = "1",
     context_highlight = false,
     on_detach = function()
       Watcher.instance(self.root):unregister(self)

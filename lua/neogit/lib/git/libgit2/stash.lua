@@ -1,5 +1,5 @@
--- libgit2 twin of git.stash.list: git_stash_foreach instead of a
--- `git stash list` spawn on every refresh.
+-- libgit2 implementation of git.stash.list / update_stashes: one
+-- git_stash_foreach pass per call, in-process.
 local git2 = require("neogit.lib.git2")
 local logger = require("neogit.logger")
 
@@ -11,8 +11,7 @@ end
 
 ---Run git_stash_foreach, invoking `fn(index, message, oid_hex)` per entry.
 ---Returns true on success; false when the call raised or failed (reason
----logged), so callers can fall back to the CLI instead of silently
----reporting an empty stash list.
+---logged), so callers can report "no stashes" without hiding the failure.
 ---@param repo table git2 repository wrapper
 ---@param fn fun(index: integer, message: string, oid: string)
 ---@return boolean
@@ -44,10 +43,9 @@ local function stash_foreach(repo, fn)
   return true
 end
 
----Returns nil when libgit2 cannot serve the listing (repo open failure or
----foreach error), so the CLI dispatcher can fall back instead of showing
----a silently empty stash list.
----@return string[]? lines shaped like `stash@{N}: message` (CLI compatible)
+---Returns nil when the repository cannot be opened or the foreach fails;
+---git.stash.list then reads as empty.
+---@return string[]? lines shaped like `stash@{N}: message` (what `git stash list` prints)
 function M.list()
   return git2.with_repo(worktree_root(), function(repo)
     local lines = {}
@@ -68,7 +66,7 @@ end
 ---rev-parse per stash, the old lazy `item.oid` path) cost a repository open
 ---per entry, which stacked up to seconds on stash-heavy repos during
 ---status rendering.
----@return { idx: integer, message: string, oid: string, name: string }[]? nil when libgit2 cannot serve the listing
+---@return { idx: integer, message: string, oid: string, name: string }[]? nil when the repository cannot be opened or the foreach fails
 function M.list_detailed()
   return git2.with_repo(worktree_root(), function(repo)
     local entries = {}

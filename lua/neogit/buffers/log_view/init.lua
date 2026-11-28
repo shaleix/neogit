@@ -86,7 +86,9 @@ function M:open()
     header = self.header,
     scroll_header = false,
     active_item_highlight = true,
-    status_column = not config.values.disable_signs and "" or nil,
+    -- clean gutter: no signs and no folds here, so drop the reserved sign
+    -- strip entirely
+    sign_column = "no",
     mappings = {
       v = {
         [popups.mapping_for("CherryPickPopup")] = popups.open("cherry_pick", function(p)

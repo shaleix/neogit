@@ -1,8 +1,6 @@
--- libgit2 backend twins: query equivalence against the git CLI (skip-friendly
--- when no usable libgit2 is present; run with a libgit2 for full coverage).
+-- libgit2 implementations of the read path: query equivalence against the
+-- real git CLI. (Examples bail out where no usable libgit2 is present.)
 local git2 = require("neogit.lib.git2")
-local backend = require("neogit.lib.git.backend")
-local config = require("neogit.config")
 
 local function workdir()
   local dir = vim.fn.tempname()
@@ -44,11 +42,6 @@ describe("lib.git.libgit2 twins", function()
     local repo = Repo.instance()
     repo.worktree_root = dir
     repo.state.worktree_root = dir
-  end)
-
-  after_each(function()
-    config.values.git_backend = "auto"
-    backend.reset()
   end)
 
   describe("relative_date formatting (git %cr)", function()
@@ -109,9 +102,6 @@ describe("lib.git.libgit2 twins", function()
 
     before_each(function()
       git = require("neogit.lib.git")
-      config.values.git_backend = "libgit2"
-      backend.reset()
-      assert.equal("libgit2", backend.current())
     end)
 
     it("rev_parse.oid matches the CLI", function()

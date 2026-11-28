@@ -1,8 +1,8 @@
----Backend-neutral result of a git operation.
+---Result of a git operation.
 ---
----Both the CLI backend (wrapping ProcessResult) and the future libgit2
----backend (mapping GIT_ERROR codes) produce this, so callers can check
----outcomes without depending on which backend executed the operation.
+---CLI-executed operations (wrapping ProcessResult) and libgit2 ones (mapping
+---GIT_ERROR codes) both produce this, so callers can check outcomes without
+---depending on how the operation was served.
 ---@class GitResult
 ---@field ok boolean Convenience: true when code == 0.
 ---@field code integer Exit or error code; 0 means success.
@@ -17,7 +17,15 @@ function GitResult.new(code, message)
   return setmetatable({ ok = code == 0, code = code, message = message or "" }, GitResult)
 end
 
----Wrap a ProcessResult (CLI backend) into a GitResult.
+---A failed result for a libgit2 operation that could not open the repository
+---(the open failure itself is logged by git2.open_repo).
+---@param what string the operation, for the message
+---@return GitResult
+function GitResult.unavailable(what)
+  return GitResult.new(-1, ("libgit2: cannot open the repository (%s)"):format(what))
+end
+
+---Wrap a ProcessResult (CLI) into a GitResult.
 ---@param process_result ProcessResult
 ---@return GitResult
 function GitResult.from_process(process_result)

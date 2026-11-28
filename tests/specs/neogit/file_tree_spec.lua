@@ -174,15 +174,9 @@ describe("status file tree", function()
   end)
 
   it("shows per-file +N/-M line counts in the file rows", function()
-    -- Line counts live in the CLI status collector (two bulk
-    -- `git diff --numstat` calls), so force the CLI backend: on machines
-    -- with libgit2 installed the refresh would otherwise be served by the
-    -- libgit2 twin, which does not carry the stats.
-    local saved_backend = config.values.git_backend
+    -- Line counts are computed in-process by the libgit2 status pass
+    -- (two diffs: HEAD-tree <-> index, index <-> workdir).
     local saved_counts = config.values.status.file_line_counts
-    local backend = require("neogit.lib.git.backend")
-    config.values.git_backend = "cli"
-    backend.reset()
 
     local ok, err = pcall(function()
       local dir = workdir_with_counts()
@@ -222,37 +216,7 @@ describe("status file tree", function()
       assert.is_nil(off_text:find(" %-1", 1, false), "no -M counts may render while disabled")
     end)
 
-    config.values.git_backend = saved_backend
     config.values.status.file_line_counts = saved_counts
-    backend.reset()
-    assert.truthy(ok, "line-count assertions failed: " .. tostring(err))
-  end)
-
-  it("shows per-file line counts under the default git backend", function()
-    -- No backend override: whatever the environment resolves (libgit2 where
-    -- available, cli otherwise) must attach the stats -- the attach lives in
-    -- a shared helper both backends call after their update pass.
-    local saved_backend = config.values.git_backend
-    local saved_counts = config.values.status.file_line_counts
-    local backend = require("neogit.lib.git.backend")
-
-    local ok, err = pcall(function()
-      backend.reset() -- re-resolve fresh under the ambient config
-      local dir = workdir_with_counts()
-      local buf = open_status(dir)
-      local text = buffer_text(buf)
-
-      -- Unstaged root.txt: worktree diff is +1 -1.
-      assert.truthy(text:find("root%.txt  %+1  %-1", 1, false), "unstaged row must show +1 -1")
-      -- Staged counted.txt: cached diff is +2 -0.
-      assert.truthy(text:find("counted%.txt  %+2", 1, false), "staged row must show +2")
-      -- Untracked files never get stats.
-      assert.is_nil(text:find("main%.lua %+", 1, false), "untracked rows must not show counts")
-    end)
-
-    config.values.git_backend = saved_backend
-    config.values.status.file_line_counts = saved_counts
-    backend.reset()
     assert.truthy(ok, "line-count assertions failed: " .. tostring(err))
   end)
 end)

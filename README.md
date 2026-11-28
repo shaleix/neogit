@@ -68,6 +68,15 @@ Here's an example spec for [Lazy](https://github.com/folke/lazy.nvim), but you'r
 }
 ```
 
+## Requirements
+
+- Neovim 0.10 or later
+- The `git` command-line tool
+- A system **libgit2** shared library, 1.7 through 1.9 (`apt install libgit2-1.9`, `brew install libgit2`, ...).
+  Neogit reads repository state in-process through libgit2, so the library is required: without it
+  Neogit refuses to open and says how to install it, or how to point `libgit2_path` at it. Write
+  operations and interactive flows still run the `git` command line.
+
 ## Usage
 
 You can either open Neogit by using the `Neogit` command:

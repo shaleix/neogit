@@ -677,6 +677,8 @@ end
 ---@field buftype string|nil|boolean
 ---@field cwd string|nil
 ---@field status_column string|nil
+---@field sign_column string|nil signcolumn override, applied after the window exists (e.g. "no" to reclaim the empty sign strip)
+---@field fold_column string|nil foldcolumn value ("0" by default); pair with status_column="%C" to render only a fold indicator
 ---@field load boolean|nil
 ---@field context_highlight boolean|nil
 ---@field active_item_highlight boolean|nil
@@ -739,11 +741,6 @@ function Buffer.create(config)
     buffer:set_filetype(config.filetype)
   end
 
-  if config.status_column then
-    buffer:set_window_option("statuscolumn", config.status_column)
-    buffer:set_window_option("signcolumn", "no")
-  end
-
   if config.user_mappings then
     logger.debug("[BUFFER:" .. buffer.handle .. "] Building user key-mappings")
 
@@ -780,6 +777,19 @@ function Buffer.create(config)
     win = buffer:show()
     logger.debug("KIND " .. buffer.kind)
     logger.debug("[BUFFER:" .. buffer.handle .. "] Showing buffer in window " .. win .. " as " .. buffer.kind)
+
+    -- Must run after :show() creates the window: set_window_option is a
+    -- no-op while win_handle is nil, and these previously ran before it
+    -- (silently never applying, so views like the commit split inherited
+    -- the user's global sign/status column instead of the clean one)
+    if config.status_column then
+      buffer:set_window_option("statuscolumn", config.status_column)
+      buffer:set_window_option("signcolumn", "no")
+    end
+
+    if config.sign_column then
+      buffer:set_window_option("signcolumn", config.sign_column)
+    end
   end
 
   if config.initialize then
@@ -794,7 +804,7 @@ function Buffer.create(config)
     buffer:set_window_option("foldlevel", 99)
     buffer:set_window_option("foldminlines", 0)
     buffer:set_window_option("foldtext", "")
-    buffer:set_window_option("foldcolumn", "0")
+    buffer:set_window_option("foldcolumn", config.fold_column or "0")
     buffer:set_window_option("listchars", "")
     buffer:set_window_option("list", false)
 

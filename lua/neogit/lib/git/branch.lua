@@ -1,48 +1,12 @@
 local git = require("neogit.lib.git")
-local config = require("neogit.config")
 local util = require("neogit.lib.util")
 local GitResult = require("neogit.lib.git.result")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_branch = require("neogit.lib.git.libgit2.branch")
 
 local FuzzyFinderBuffer = require("neogit.buffers.fuzzy_finder")
 
 ---@class NeogitGitBranch
 local M = {}
-
----@param branches string[]
----@param include_current? boolean
----@return string[]
-local function parse_branches(branches, include_current)
-  include_current = include_current or false
-  local other_branches = {}
-
-  local remotes = "^remotes/(.*)"
-  local head = "^(.*)/HEAD"
-  local ref = " %-> "
-  local detached = "^%(HEAD detached at %x%x%x%x%x%x%x"
-  local no_branch = "^%(no branch,"
-  -- `git branch` prefixes the current branch with "*", branches checked out in another worktree with "+", and
-  -- all other branches with a space.
-  local pattern = include_current and "^[*+ ] (.+)" or "^[+ ] (.+)"
-
-  for _, b in ipairs(branches) do
-    local branch_name = b:match(pattern)
-    if branch_name then
-      local name = branch_name:match(remotes) or branch_name
-      if
-        name
-        and not name:match(ref)
-        and not name:match(head)
-        and not name:match(detached)
-        and not name:match(no_branch)
-      then
-        table.insert(other_branches, name)
-      end
-    end
-  end
-
-  return other_branches
-end
 
 ---@return string[]
 function M.get_recent_local_branches()
@@ -100,29 +64,16 @@ function M.track(name, args)
 end
 
 ---@param include_current? boolean
----@param include_current? boolean
 ---@return string[]
 function M.get_local_branches(include_current)
-  local result, served = libgit2.twin("query_branch", "branch", "get_local_branches", "warn", include_current)
-  if served then
-    return result
-  end
-
-  local branches = git.cli.branch.sort(config.values.sort_branches).call({ hidden = true }).stdout
-  return parse_branches(branches, include_current)
+  -- nil (repository could not be opened) reads as "no branches".
+  return lg2_branch.get_local_branches(include_current) or {}
 end
 
 ---@param include_current? boolean
 ---@return string[]
 function M.get_remote_branches(include_current)
-  local result, served =
-    libgit2.twin("query_branch", "branch", "get_remote_branches", "warn", include_current)
-  if served then
-    return result
-  end
-
-  local branches = git.cli.branch.remotes.sort(config.values.sort_branches).call({ hidden = true }).stdout
-  return parse_branches(branches, include_current)
+  return lg2_branch.get_remote_branches(include_current) or {}
 end
 
 ---@param include_current? boolean
@@ -156,16 +107,7 @@ end
 ---@param branch string
 ---@return boolean
 function M.exists(branch)
-  local answer, served = libgit2.twin("query_branch", "branch", "exists", "warn", branch)
-  if served then
-    return answer
-  end
-
-  local result = git.cli["rev-parse"].verify.quiet
-    .args(string.format("refs/heads/%s", branch))
-    .call { hidden = true, ignore_error = true }
-
-  return result:success()
+  return lg2_branch.exists(branch) == true
 end
 
 ---Determine if a branch name ("origin/master", "fix/bug-1000", etc)
@@ -209,34 +151,14 @@ end
 ---Returns current branch name, or nil if detached HEAD
 ---@return string|nil
 function M.current()
-  local answer, served = libgit2.twin("query_branch", "branch", "current", "warn")
-  if served then
-    return answer
-  end
-
-  local head = git.repo.state.head.branch
-  if head and head ~= "(detached)" then
-    return head
-  else
-    local branch_name = git.cli.branch.current.call({ hidden = true }).stdout
-    if #branch_name > 0 then
-      return branch_name[1]
-    end
-
-    return nil
-  end
+  return lg2_branch.current()
 end
 
 ---@return string|nil
 function M.current_full_name()
   local current = M.current()
   if current then
-    local answer, served = libgit2.twin("query_branch", "branch", "current_full_name", "warn")
-    if served then
-      return answer
-    end
-
-    return git.cli["rev-parse"].symbolic_full_name.args(current).call({ hidden = true }).stdout[1]
+    return lg2_branch.current_full_name()
   end
 end
 
@@ -426,28 +348,9 @@ end
 
 ---@return BranchStatus
 function M.status()
-  -- The twin returns nil when the repository cannot be opened; serving
-  -- that nil to update_branch_information would crash the whole refresh
-  -- (it indexes status.head unconditionally), so fall back to the CLI.
-  local answer, served = libgit2.twin("query_branch_status", "branch", "status", "warn")
-  if served then
-    return answer
-  end
-
-  local result = git.cli.status.porcelain(2).branch.call { hidden = true }
-  local status = {}
-  for _, line in ipairs(result.stdout) do
-    if line:match("^# branch") then
-      local key, value = line:match("^# branch%.([^%s]+) (.*)$")
-      status[key] = value
-    else
-      break
-    end
-  end
-
-  status.detached = status.head == "(detached)"
-
-  return status
+  -- Always a full BranchStatus: an unopenable repository yields the empty
+  -- one (no head, not detached), which update_branch_information handles.
+  return lg2_branch.status()
 end
 
 local INITIAL_COMMIT = "(initial)"
@@ -510,8 +413,7 @@ local function update_branch_information(state)
 
   -- Unpulled/unmerged relative to upstream and pushRemote.
   -- Formerly the pull/push modules' update tasks; merged here so that
-  -- M.status() (the `git status -b` spawn) runs once per refresh instead of
-  -- once per consumer.
+  -- M.status() runs once per refresh instead of once per consumer.
   state.upstream.unpulled.items = {}
   state.pushRemote.unpulled.items = {}
   state.upstream.unmerged.items = {}
@@ -568,10 +470,5 @@ end
 M.register = function(meta)
   meta.update_branch_information = update_branch_information
 end
-
--- Internal parser; not public API.
-M.internal = {
-  parse_branches = parse_branches,
-}
 
 return M

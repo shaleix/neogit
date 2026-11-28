@@ -1,4 +1,5 @@
--- libgit2 twin of git.rev_parse.oid (rev_parse.lua).
+-- libgit2 implementation of git.rev_parse: revspec resolution and
+-- abbreviation, in-process.
 local git2 = require("neogit.lib.git2")
 
 local M = {}

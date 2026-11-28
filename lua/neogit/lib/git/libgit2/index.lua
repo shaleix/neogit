@@ -1,13 +1,13 @@
--- libgit2 twins for index-writing operations (migration spec §3.4):
--- stage/unstage and `checkout -- file` become zero-spawn.
+-- libgit2 implementation of the index-writing operations (migration spec
+-- §3.4): stage/unstage and `checkout -- file` are in-process.
 --
 -- Divergence: reverse-applying a patch (hunk unstage / discard) has no
--- libgit2 equivalent — those fall back to the CLI backend by design.
+-- libgit2 equivalent - that one stays on the git CLI (index.lua).
 --
--- Result contract: every operation returns a GitResult (same shape the CLI
--- dispatchers wrap ProcessResult into), or nil when the repository could
--- not be opened - the dispatcher then falls back to the CLI. FFI failures
--- are logged with the mapped libgit2 error message before being returned.
+-- Result contract: every operation returns a GitResult, or nil when the
+-- repository could not be opened (index.lua turns that into a failed
+-- result). FFI failures are logged with the mapped libgit2 error message
+-- before being returned.
 local git2 = require("neogit.lib.git2")
 local GitResult = require("neogit.lib.git.result")
 local logger = require("neogit.logger")
@@ -114,7 +114,7 @@ end
 
 -- Shared prologue: open repo + index, or report why we could not.
 -- Returns (repo, index) or (nil, GitResult|nil) - nil result means the
--- repository itself could not be opened (dispatcher falls back to CLI).
+-- repository itself could not be opened (the caller reports a failure).
 local function with_index(fn)
   return git2.with_repo(worktree_root(), function(repo)
     local index = repo:index()
@@ -234,7 +234,7 @@ function M.checkout_files(files)
 end
 
 --------------------------------------------------------------------------------
--- forward patch application (hunk stage etc.); reverse falls back to CLI
+-- forward patch application (hunk stage etc.); reverse stays on the CLI
 --------------------------------------------------------------------------------
 
 ---neogit's generate_patch emits bare traditional diffs (---/+++/@@ only),

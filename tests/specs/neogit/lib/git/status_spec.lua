@@ -1,7 +1,6 @@
--- Untracked directory expansion: both status backends list individual files
--- inside untracked directories (git's --untracked-files=all /
--- GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS), never a collapsed "dir/" row.
-local git2 = require("neogit.lib.git2")
+-- Untracked directory expansion: the libgit2 status pass lists individual
+-- files inside untracked directories
+-- (GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS), never a collapsed "dir/" row.
 local ItemFilter = require("neogit.lib.item_filter")
 
 local function workdir()
@@ -59,7 +58,7 @@ describe("lib.git.status untracked expansion", function()
     dir = workdir()
     vim.cmd.cd(dir)
 
-    -- Point the repo singleton at the temp dir (the libgit2 twin resolves
+    -- Point the repo singleton at the temp dir (the status pass resolves
     -- its worktree through it).
     local Repo = require("neogit.lib.git.repository")
     local repo = Repo.instance()
@@ -67,36 +66,11 @@ describe("lib.git.status untracked expansion", function()
     repo.state.worktree_root = dir
   end)
 
-  after_each(function()
-    local backend = require("neogit.lib.git.backend")
-    backend.reset()
-  end)
-
-  it("CLI backend lists files inside untracked directories", function()
-    local status = require("neogit.lib.git.status")
+  it("lists files inside untracked directories", function()
+    local status = require("neogit.lib.git.libgit2.status")
     local state = fresh_state(dir)
 
-    status.internal.update_status(state, ItemFilter.create { "*:*" })
-
-    local names = untracked_names(state)
-    assert.equal(2, #names, "expected the two files, got: " .. table.concat(names, ", "))
-    assert.truthy(vim.tbl_contains(names, "newdir/a.txt"), "newdir/a.txt missing")
-    assert.truthy(vim.tbl_contains(names, "newdir/sub/b.txt"), "newdir/sub/b.txt missing")
-    for _, name in ipairs(names) do
-      assert.is_not.equal("newdir/", name, "directory must not collapse into one row")
-    end
-  end)
-
-  it("libgit2 twin lists files inside untracked directories", function()
-    if not git2.probe().available then
-      print("(libgit2 unavailable - skipping)")
-      return
-    end
-
-    local twin = require("neogit.lib.git.libgit2.status")
-    local state = fresh_state(dir)
-
-    twin.update_status(state, ItemFilter.create { "*:*" })
+    status.update_status(state, ItemFilter.create { "*:*" })
 
     local names = untracked_names(state)
     assert.equal(2, #names, "expected the two files, got: " .. table.concat(names, ", "))

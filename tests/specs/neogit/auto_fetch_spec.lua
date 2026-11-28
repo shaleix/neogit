@@ -4,7 +4,6 @@
 -- ref triggers one refresh; the fetch never pulls/merges anything.
 local neogit = require("neogit")
 local config = require("neogit.config")
-local backend = require("neogit.lib.git.backend")
 local Repo = require("neogit.lib.git.repository")
 local status_buf = require("neogit.buffers.status")
 
@@ -141,16 +140,11 @@ end
 neogit.setup { filewatcher = { enabled = false }, disable_context_highlighting = true }
 
 describe("background auto-fetch", function()
-  local saved_backend
-
   before_each(function()
-    saved_backend = config.values.git_backend
     config.values.auto_fetch = { enabled = true }
   end)
 
   after_each(function()
-    config.values.git_backend = saved_backend
-    backend.reset()
     config.values.auto_fetch = nil
   end)
 
@@ -164,22 +158,11 @@ describe("background auto-fetch", function()
     assert.not_equal(base_oid, rev_parse(dir, "@{upstream}"), "upstream ref must have moved")
   end
 
-  it("shows behind after opening the status buffer without a manual fetch (cli backend)", function()
-    config.values.git_backend = "cli"
-    backend.reset()
-    behind_test()
-  end)
-
-  it("shows behind after opening the status buffer without a manual fetch (libgit2 backend)", function()
-    config.values.git_backend = "libgit2"
-    backend.reset()
+  it("shows behind after opening the status buffer without a manual fetch", function()
     behind_test()
   end)
 
   it("fails silently when the remote is unreachable", function()
-    config.values.git_backend = "cli"
-    backend.reset()
-
     local dir = diverged_dir()
     run(dir, "remote", "set-url", "origin", "/nonexistent/neogit-test-remote")
 
@@ -201,9 +184,6 @@ describe("background auto-fetch", function()
   end)
 
   it("skips cleanly when no remote is configured", function()
-    config.values.git_backend = "cli"
-    backend.reset()
-
     local dir = vim.fn.tempname()
     vim.uv.fs_mkdir(dir, 493)
     run(dir, "init", "-q", "-b", "main")
@@ -231,9 +211,6 @@ describe("background auto-fetch", function()
   end)
 
   it("skips a second trigger while a fetch is in flight", function()
-    config.values.git_backend = "cli"
-    backend.reset()
-
     local dir = diverged_dir()
     local autofetch = require("neogit.lib.git.autofetch")
     local buf = open_status(dir)

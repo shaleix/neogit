@@ -48,12 +48,6 @@ end
 function ChildNvim:setup(workdir, config)
   config = config or {}
 
-  -- rspec parity: context/nvim.rb injects the CI backend selector.
-  local backend = os.getenv("NEOGIT_GIT_BACKEND")
-  if backend and config.git_backend == nil then
-    config.git_backend = backend
-  end
-
   self.chan = vim.fn.jobstart(child_command(), { rpc = true, cwd = workdir })
   assert(self.chan and self.chan > 0, "failed to spawn child nvim")
 

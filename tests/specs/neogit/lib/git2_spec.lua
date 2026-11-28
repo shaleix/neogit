@@ -1,6 +1,6 @@
 local git2 = require("neogit.lib.git2")
-local backend = require("neogit.lib.git.backend")
 local config = require("neogit.config")
+local ffi = require("ffi")
 
 describe("lib.git2 (libgit2 binding overlay)", function()
   describe("vendored loading", function()
@@ -111,41 +111,43 @@ describe("lib.git2 (libgit2 binding overlay)", function()
   end)
 end)
 
-describe("lib.git.backend (selection policy)", function()
+describe("lib.git2 availability (hard requirement)", function()
+  local real_load = ffi.load
+
   after_each(function()
-    backend.reset()
-    config.values.git_backend = "auto"
+    ffi.load = real_load
+    git2.probe { force = true }
   end)
 
-  it("resolves to cli when git_backend = cli (no probe involved)", function()
-    config.values.git_backend = "cli"
-    assert.equal("cli", backend.current())
-  end)
-
-  it("auto mode matches probe availability, with graceful degrade", function()
-    config.values.git_backend = "auto"
-    local expected = git2.probe().available and "libgit2" or "cli"
-    assert.equal(expected, backend.current())
-  end)
-
-  it("hard-errors in libgit2 mode when the binding is unavailable", function()
-    if git2.probe().available then
-      return -- cannot simulate absence on this machine without stubbing probe
+  it("is transparent while the library is usable", function()
+    if not git2.probe().available then
+      return
     end
 
-    config.values.git_backend = "libgit2"
-    assert.error_matches(backend.current, "git_backend")
+    assert.is_nil(git2.unavailable_message())
+    assert.is_true(git2.assert_available().available)
   end)
 
-  it("capability table defaults to cli and flips per module only when available", function()
-    assert.equal("cli", backend.capability("update_status"))
-    backend.mark_migrated("update_status")
-    assert.equal("cli", backend.capability("update_unpulled"))
-
-    if git2.probe().available then
-      assert.equal("libgit2", backend.capability("update_status"))
-    else
-      assert.equal("cli", backend.capability("update_status"))
+  it("explains a missing library with install hints", function()
+    ffi.load = function()
+      error("cannot open shared object file (stubbed)")
     end
+    git2.probe { force = true }
+
+    local message = git2.unavailable_message()
+    assert.matches("neogit requires libgit2", message)
+    assert.matches("Install it", message)
+    assert.matches("libgit2_path", message)
+  end)
+
+  it("open_repo raises that explanation instead of touching the library", function()
+    ffi.load = function()
+      error("cannot open shared object file (stubbed)")
+    end
+    git2.probe { force = true }
+
+    assert.error_matches(function()
+      git2.open_repo(vim.uv.cwd(), true)
+    end, "neogit requires libgit2")
   end)
 end)

@@ -183,7 +183,7 @@ local instances = {}
 
 -- Seeded lazily with the cwd of the FIRST Repo.instance()/`git.repo` access,
 -- not at module load: loading order must not decide which repository the
--- libgit2 twins see (require-chain timing used to pin this to whatever the
+-- libgit2 tasks see (require-chain timing used to pin this to whatever the
 -- cwd happened to be when repository.lua was first pulled in). After the
 -- seed, explicit Repo.instance(dir) calls move the binding; parameterless
 -- calls keep it, so a status buffer's binding survives unrelated :cd's.
@@ -286,14 +286,6 @@ function Repo._build(info, provisional)
     require("neogit.lib.git." .. m).register(instance.lib)
   end
 
-  -- libgit2 backend twins: registered best-effort; capability() re-checks
-  -- availability, so absence of a usable libgit2 never breaks this path.
-  instance.libgit2_updates = {}
-  local ok, hub = pcall(require, "neogit.lib.git.libgit2")
-  if ok and hub then
-    pcall(hub.register, instance)
-  end
-
   return instance
 end
 
@@ -329,97 +321,24 @@ function Repo:git_path(...)
   return Path:new(self.git_dir):joinpath(...)
 end
 
--- Runtime degradation bookkeeping (migration spec §7): a twin failure must
--- be loud enough to diagnose from the log file of a long-running session,
--- but a watcher-driven refresh loop fires every few seconds - so escalate
--- to ERROR at most once per interval per module and keep counted DEBUG
--- lines in between.
-local DEGRADE_LOG_INTERVAL = 60 * 1000 -- ms
-local degrade_state = {}
-local degrade_notified = {}
-
-local function log_twin_failure(name, err)
-  vim.uv.update_time()
-  local now = vim.uv.now()
-  local entry = degrade_state[name]
-
-  if entry and now - entry.last < DEGRADE_LOG_INTERVAL then
-    entry.suppressed = entry.suppressed + 1
-    logger.debug(
-      ("[REPO]: libgit2 %s failed again - degraded to CLI (%d repeat(s) since the last error log)"):format(
-        name,
-        entry.suppressed
-      )
-    )
-    return
-  end
-
-  local repeats = entry and entry.suppressed or 0
-  degrade_state[name] = { last = now, suppressed = 0 }
-
-  -- Runtime backend failures are exactly what a long-running session must
-  -- leave behind for post-mortem analysis: force file logging on (no-op
-  -- when already enabled) and record the full traceback at ERROR.
-  logger.config.use_file = true
-
-  if repeats > 0 then
-    logger.error(
-      ("[REPO]: libgit2 %s failed again (%d suppressed repeat(s)) - degrading to CLI:\n%s"):format(
-        name,
-        repeats,
-        tostring(err)
-      )
-    )
-  else
-    logger.error(("[REPO]: libgit2 %s failed - degrading to CLI:\n%s"):format(name, tostring(err)))
-  end
-
-  if not degrade_notified[name] then
-    degrade_notified[name] = true
-    vim.schedule(function()
-      vim.notify(
-        (
-          "neogit: the libgit2 %s task failed at runtime; the git CLI served this refresh instead.\n"
-          .. "Details recorded in %s/neogit.log"
-        ):format(name, vim.fn.stdpath("cache")),
-        vim.log.levels.WARN
-      )
-    end)
-  end
-end
-
+---The refresh wave: one task per registered module, all run concurrently.
+---Tasks read through libgit2 (in-process) or the git CLI (long-tail reads,
+---in-progress flows); `ctx.repo` is the per-cycle repository handle the
+---libgit2 tasks share. A task that raises fails on its own: the other tasks
+---still complete, and the wave finishes with that task's section as the
+---task left it (the libgit2 tasks raise before touching state).
+---@param filter table
+---@param state NeogitRepoState
+---@param ctx { repo: table? }?
+---@return fun()[]
 function Repo:tasks(filter, state, ctx)
-  local backend = require("neogit.lib.git.backend")
-  local use_libgit2 = backend.current() == "libgit2"
-
   local tasks = {}
   for name, fn in pairs(self.lib) do
-    local twin = nil
-    if use_libgit2 and self.libgit2_updates[name] and backend.capability(name) == "libgit2" then
-      twin = self.libgit2_updates[name]
-    end
-
     table.insert(tasks, function()
       local start = vim.uv.now()
 
-      if twin then
-        -- Runtime degradation (spec §7): a twin that fails mid-session
-        -- (stale handle, FFI error, version quirk) must not empty or abort
-        -- the refresh. Twins raise BEFORE mutating state (see the failure
-        -- contract in libgit2/status.lua), so re-running the CLI
-        -- implementation here starts from clean data.
-        local ok, err = xpcall(twin, debug.traceback, state, filter, ctx)
-        if ok then
-          logger.debug(("[REPO]: Refreshed %s (libgit2) in %d ms"):format(name, vim.uv.now() - start))
-          require("neogit.lib.git.backend_stats").record_update(name, true)
-          return
-        end
-
-        log_twin_failure(name, err)
-      end
-
-      require("neogit.lib.git.backend_stats").record_update(name, false)
       fn(state, filter, ctx)
+
       logger.debug(("[REPO]: Refreshed %s in %d ms"):format(name, vim.uv.now() - start))
     end)
   end
@@ -465,6 +384,15 @@ function Repo:refresh(opts)
     return
   end
 
+  local git2 = require("neogit.lib.git2")
+
+  -- libgit2 is required: without it every read task would fail, so skip the
+  -- wave (neogit.open refuses to open and explains why).
+  if not git2.probe().available then
+    logger.debug("[REPO] libgit2 unavailable - skipping refresh")
+    return
+  end
+
   opts = opts or {}
 
   local start = timestamp()
@@ -488,18 +416,12 @@ function Repo:refresh(opts)
   end
 
   -- Per-refresh-cycle repository handle (migration spec §3.3): opened at the
-  -- start of the cycle, shared by every libgit2 twin, released when the wave
+  -- start of the cycle, shared by the libgit2 tasks, released when the wave
   -- completes. ffi.gc frees the underlying git_repository when dropped.
   local ctx = nil
-  local backend_ok, backend = pcall(require, "neogit.lib.git.backend")
-  if backend_ok and backend.current() == "libgit2" then
-    local ok, git2 = pcall(require, "neogit.lib.git2")
-    if ok then
-      local repo_handle = git2.open_repo(self.worktree_root, true)
-      if repo_handle then
-        ctx = { repo = repo_handle }
-      end
-    end
+  local repo_handle = git2.open_repo(self.worktree_root, true)
+  if repo_handle then
+    ctx = { repo = repo_handle }
   end
 
   self._refresh_task = a.util.run_all(self:tasks(filter, self:current_state(start), ctx), function()

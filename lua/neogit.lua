@@ -78,12 +78,10 @@ function M.setup(opts)
   -- otherwise pays ~100ms loading the shared library (ffi.load +
   -- git_libgit2_init) right when the user is watching. Doing it shortly
   -- after setup keeps that cost out of the first-open latency for anyone
-  -- who opens neogit a moment later. Harmless with the CLI backend forced.
-  if config.values.git_backend == nil or config.values.git_backend == "auto" then
-    vim.defer_fn(function()
-      require("neogit.lib.git.backend").current()
-    end, 1000)
-  end
+  -- who opens neogit a moment later.
+  vim.defer_fn(function()
+    require("neogit.lib.git2").probe()
+  end, 1000)
 end
 
 local function construct_opts(opts)
@@ -233,6 +231,14 @@ function M.open(opts)
 
   opts = opts or {}
 
+  -- libgit2 is required: refuse to open rather than showing a status buffer
+  -- whose refresh can never complete.
+  local unavailable = require("neogit.lib.git2").unavailable_message()
+  if unavailable then
+    M.notification.error(unavailable)
+    return
+  end
+
   local git = require("neogit.lib.git")
 
   if opts[1] ~= nil then
@@ -296,6 +302,12 @@ function M.action(popup, action, args)
   }
 
   return function()
+    local unavailable = require("neogit.lib.git2").unavailable_message()
+    if unavailable then
+      M.notification.error(unavailable)
+      return
+    end
+
     a.void(function()
       local ok, actions = pcall(require, "neogit.popups." .. popup .. ".actions")
       if ok then

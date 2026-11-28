@@ -3,8 +3,7 @@ local util = require("neogit.lib.util")
 local config = require("neogit.config")
 local record = require("neogit.lib.record")
 local state = require("neogit.lib.state")
-local backend = require("neogit.lib.git.backend")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_log = require("neogit.lib.git.libgit2.log")
 
 ---@class NeogitGitLog
 local M = {}
@@ -362,7 +361,7 @@ end
 ---@param hidden? boolean Hide from git history
 ---@param graph_color? boolean Render ascii graph in color
 ---Build graph rows for a set of commits per the configured graph_style.
----Shared by the CLI M.list and the libgit2 twin.
+---Shared by the `git log` listing and the libgit2 revwalk.
 ---@param options string[] git log options (mutated for ascii)
 ---@param files string[]
 ---@param commits CommitLogEntry[]
@@ -409,7 +408,8 @@ end
 ---Recent Commits listing with real Commit Graph rows, dispatched by
 ---graph_style exactly like graph_rows. The listing is ordered like the
 ---graph (determine_order), so the lanes render exactly like the Log view.
----Shared by the CLI update_recent and the libgit2 twin.
+---The only Recent Commits listing: update_recent calls it, whichever
+---implementation served the record listing.
 ---@param args string[] git log arguments (--max-count, optional order flag)
 ---@param hidden boolean
 ---@return table[] commit items interleaved with Connector Row entries
@@ -470,9 +470,11 @@ local list_cli = util.memoize(function(options, graph, files, hidden, graph_colo
   return parse_log(commits, graph_output)
 end)
 
----Dispatch to the libgit2 twin when the backend allows it and the query
----shape is supported (max-count/order only); fall back to the CLI otherwise.
----This is the public entry point (update_recent, log views, cherry views...).
+---Public entry point (update_recent, log views, cherry views...). Query
+---shapes libgit2 can walk in-process (max-count / order / one revspec, no
+---pathspec) are served by the revwalk; anything else - filters, file
+---pathspecs - runs `git log`, as does an unopenable repository (which then
+---fails the same way).
 ---@param options string[]?
 ---@param graph? table
 ---@param files string[]?
@@ -483,13 +485,9 @@ function M.list(options, graph, files, hidden, graph_color)
   options = options or {}
   files = files or {}
 
-  if
-    backend.capability("query_log_list") == "libgit2"
-    and require("neogit.lib.git.libgit2.log").supports(options, files)
-  then
-    local records, served =
-      libgit2.twin("query_log_list", "log", "list", "debug", options, graph, files, graph_color)
-    if served then
+  if lg2_log.supports(options, files) then
+    local records = lg2_log.list(options, graph, files, graph_color)
+    if records then
       return records
     end
   end
@@ -560,13 +558,9 @@ function M.update_ref(from, to)
   git.cli["update-ref"].message(string.format("reset: moving to %s", to)).args(from, to).call()
 end
 
+---@return string|nil nil when the commit does not resolve
 function M.message(commit)
-  local msg, served = libgit2.twin("query_log_message", "log", "message", "debug", commit)
-  if served then
-    return msg
-  end
-
-  return git.cli.log.max_count(1).format("%s").args(commit).call({ hidden = true }).stdout[1]
+  return lg2_log.message(commit)
 end
 
 ---Raw `git show --format=fuller` output for a commit or tag, for use with M.parse.
@@ -702,25 +696,14 @@ function M.log_message(skip)
     .call({ ignore_error = true }).stdout
 end
 
+---Length of this repository's abbreviated OIDs (git's own auto-sizing).
+---Read straight from libgit2: routing through M.list would recurse
+---(lg2_log.list -> abbreviated_size -> M.list -> lg2_log.list).
 M.abbreviated_size = util.memoize(function()
-  -- NB: the CLI branch bypasses the M.list dispatcher on purpose.
-  -- abbreviated_size feeds the libgit2 twin (for abbreviated_commit), so
-  -- routing through the dispatcher would recurse twin.list ->
-  -- abbreviated_size -> M.list -> twin.list.
-  local size, served = libgit2.twin("query_abbrev_size", "log", "abbrev_size", "none")
-  if served then
-    return size
-  end
-
-  local commits = list_cli({ "HEAD", "--max-count=1" }, nil, {}, true)
-  if vim.tbl_isempty(commits) then
-    return 7
-  else
-    return string.len(commits[1].abbreviated_commit)
-  end
+  return lg2_log.abbrev_size()
 end, { timeout = math.huge })
 
--- Shared with the libgit2 twin; not public API.
+-- Shared with the libgit2 implementation; not public API.
 M.internal = {
   parse_log = parse_log,
   graph_rows = graph_rows,

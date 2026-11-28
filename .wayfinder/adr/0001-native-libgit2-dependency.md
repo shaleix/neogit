@@ -3,6 +3,8 @@ status: accepted
 date: 2026-09-20
 ---
 
+> 2026-11-28 更新:无库环境不再降级 CLI,而是报错并提示安装——见 [ADR-0005](0005-libgit2-only-read-backend.md)。加载序列与版本门不变。
+
 # 引入原生依赖:系统 libgit2 + LuaJIT FFI
 
 neogit 是纯 Lua 零构建插件,但响应性能的验收目标(基线:warm refresh 187ms / 9 spawn)依赖消灭进程 spawn,我们决定引入编译型原生依赖——用户系统自备 libgit2,插件经 LuaJIT FFI 直连(PoC 已验证零改动 vendor 可加载)。加载用 soname 候选序列(`libgit2_path` → `libgit2.so.1.9/.1.8/.1.7` → `libgit2`),避免强制安装 dev 包;版本 gate 以 `git_libgit2_version()` 为唯一权威:最低支持 1.7,积极支持 1.8/1.9,major≠1 一律硬拒并降级 CLI 后端。

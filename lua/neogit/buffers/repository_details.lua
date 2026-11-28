@@ -232,7 +232,10 @@ function M:open()
     name = "NeogitRepositoryDetails",
     filetype = "NeogitRepositoryDetails",
     kind = "vsplit", -- buffer.lua opens vsplits on the right
-    status_column = not config.values.disable_signs and "" or nil,
+    -- clean gutter: this view renders no signs and has no folds, so drop
+    -- the reserved sign strip entirely (a custom statuscolumn then renders
+    -- nothing - no fold column needed)
+    sign_column = "no",
     context_highlight = not config.values.disable_context_highlighting and config.values.log_pager == nil,
     mappings = {
       n = {

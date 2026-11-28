@@ -1,22 +1,19 @@
--- Fixture specs for the CLI-side parsers. Each scenario builds a real
--- throwaway repository, runs the parser against live git output, and locks
--- the resulting item tables in place - so backend refactors (libgit2 twin
--- parity, parser rewrites) cannot silently change what lands in each
--- section. Section placement, modes and identity fields are asserted
+-- Fixture specs for the read-path parsers. Each scenario builds a real
+-- throwaway repository, runs the parser against it, and locks the resulting
+-- item tables in place - so refactors cannot silently change what lands in
+-- each section. Section placement, modes and identity fields are asserted
 -- exactly.
 --
--- NOTE: status.internal.update_status shells out to
--- `git status --porcelain=v2 -z --untracked-files=all` itself (no --branch,
--- so branch header lines never reach the parser), and branch/reflog/refs
--- parsers are only reachable through their public (spawning) wrappers. The
--- fixtures below therefore drive the parsers through real repositories
--- rather than hand-written stdout strings.
+-- The status pass runs in-process through libgit2, branch listings go
+-- through their public wrappers, and the reflog / rich ref parsers are only
+-- reachable through their public (git-spawning) wrappers. The fixtures below
+-- therefore drive everything through real repositories rather than
+-- hand-written stdout strings.
 local util = require("tests.util.util")
 local ItemFilter = require("neogit.lib.item_filter")
 local Repo = require("neogit.lib.git.repository")
-local backend = require("neogit.lib.git.backend")
+local lg2_status = require("neogit.lib.git.libgit2.status")
 
-local status = require("neogit.lib.git.status")
 local branch = require("neogit.lib.git.branch")
 local reflog = require("neogit.lib.git.reflog")
 local refs = require("neogit.lib.git.refs")
@@ -56,7 +53,7 @@ local function focus_repo(dir)
   instance.state.worktree_root = dir
 end
 
----Run the CLI status parser against `dir` and return the fresh state.
+---Run the status pass against `dir` and return the fresh state.
 local function parse_status(dir)
   focus_repo(dir)
 
@@ -67,7 +64,7 @@ local function parse_status(dir)
     untracked = { items = {} },
   }
 
-  status.internal.update_status(state, ItemFilter.create { "*:*" })
+  lg2_status.update_status(state, ItemFilter.create { "*:*" })
 
   return state
 end
@@ -88,13 +85,9 @@ local function sorted_keys(tbl)
   return keys
 end
 
--- § status.internal.update_status ------------------------------------------------
+-- § libgit2 status pass ----------------------------------------------------------
 
 describe("lib.git.status update_status fixtures", function()
-  after_each(function()
-    backend.reset()
-  end)
-
   -- Each entry builds a repo, then expects exact name -> mode maps for the
   -- three status sections. `detail` optionally asserts identity fields on
   -- the produced items.
@@ -276,10 +269,6 @@ end)
 describe("lib.git.branch parse (via public listings)", function()
   local dir
 
-  after_each(function()
-    backend.reset()
-  end)
-
   before_each(function()
     dir = repo(function(run, d)
       write(d, "a.txt", "a\n")
@@ -329,10 +318,6 @@ end)
 
 describe("lib.git.reflog parse (via reflog.list)", function()
   local dir, entries, head_oid, root_oid
-
-  after_each(function()
-    backend.reset()
-  end)
 
   before_each(function()
     dir = repo(function(run, d)
@@ -410,10 +395,6 @@ end)
 
 describe("lib.git.refs.list_parsed", function()
   local dir, parsed
-
-  after_each(function()
-    backend.reset()
-  end)
 
   before_each(function()
     dir = repo(function(run, d)

@@ -1,6 +1,6 @@
 local git = require("neogit.lib.git")
 local logger = require("neogit.logger")
-local libgit2 = require("neogit.lib.git.libgit2")
+local lg2_config = require("neogit.lib.git.libgit2.config")
 
 ---@class NeogitGitConfig
 local M = {}
@@ -94,26 +94,10 @@ end
 local function build_config()
   local result = {}
 
-  local entries, served = libgit2.twin("query_config_build", "config", "local_entries", "none")
-  if served then
-    for key, value in pairs(entries) do
-      result[key] = ConfigEntry.new(key, value, "local")
-    end
-    return result
-  end
-
-  -- else: fall through to the CLI path
-
-  local out = vim.split(
-    table.concat(git.cli.config.list.null._local.call({ hidden = true, remove_ansi = false }).stdout, "\0"),
-    "\n"
-  )
-  for _, option in ipairs(out) do
-    local key, value = unpack(vim.split(option, "\0"))
-
-    if key ~= "" then
-      result[key] = ConfigEntry.new(key, value, "local")
-    end
+  -- nil (repository cannot be opened) = no local config, the same as a
+  -- failed `git config --list --local`.
+  for key, value in pairs(lg2_config.local_entries() or {}) do
+    result[key] = ConfigEntry.new(key, value, "local")
   end
 
   return result
@@ -142,13 +126,8 @@ end
 
 ---@return ConfigEntry
 function M.get_global(key)
-  local value, served = libgit2.twin("query_config_global", "config", "get_global", "none", key)
-  if served then
-    return ConfigEntry.new(key, value, "global")
-  end
-
-  local result = git.cli.config.get(key).call({ ignore_error = true }).stdout[1]
-  return ConfigEntry.new(key, result, "global")
+  -- nil value = the key is unset (or no repository is open).
+  return ConfigEntry.new(key, lg2_config.get_global(key), "global")
 end
 
 ---@return ConfigEntry
