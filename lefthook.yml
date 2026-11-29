@@ -18,12 +18,11 @@ pre-push:
       run: llscheck lua/ || echo {files}
     lua-test:
       glob: "tests/specs/**/*_spec.lua"
-      run: nvim --headless -S "./tests/init.lua" || echo {files}
+      # `make test` owns the git-config isolation (a throwaway HOME, not
+      # GIT_CONFIG_* variables: those select the rev-parse discovery path)
+      run: make test || echo {files}
       env:
         - CI: 1
-        - GIT_CONFIG_GLOBAL: /dev/null
-        - GIT_CONFIG_SYSTEM: /dev/null
-        - NVIM_APPNAME: neogit-test
 pre-commit:
   parallel: true
   commands:

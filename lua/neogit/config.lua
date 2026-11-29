@@ -452,7 +452,7 @@ function M.get_default_values()
     word_diff_highlight = true,
     prompt_force_push = true,
     prompt_amend_commit = true,
-    graph_style = "ascii",
+    graph_style = "unicode",
     commit_date_format = nil,
     log_date_format = nil,
     log_pager = nil,

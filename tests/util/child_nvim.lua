@@ -45,7 +45,8 @@ end
 ---Spawn the child, wire runtimepath + neogit, and open the status buffer.
 ---@param workdir string cwd for the child (a git repository)
 ---@param config table? neogit config table (rspec passes a Lua snippet)
-function ChildNvim:setup(workdir, config)
+---@param before_open string? Lua run in the child after setup and before the status open (to instrument the open itself)
+function ChildNvim:setup(workdir, config, before_open)
   config = config or {}
 
   self.chan = vim.fn.jobstart(child_command(), { rpc = true, cwd = workdir })
@@ -62,10 +63,13 @@ function ChildNvim:setup(workdir, config)
       require("plenary")
       require("diffview").setup()
       require("neogit").setup(config)
-      require("neogit").open()
     ]],
     config
   )
+  if before_open then
+    self:lua(before_open)
+  end
+  self:lua("require('neogit').open()")
 
   vim.wait(100) -- "Seems to be about right" (rspec)
   self:assert_alive()

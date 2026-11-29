@@ -107,6 +107,8 @@ local function ensure_extra_cdefs()
     int git_submodule_status(unsigned int *status, git_repository *repo, const char *name, unsigned int ignore);
 
     int git_object_short_id(git_buf *out, const git_object *obj);
+
+    const char *git_repository_commondir(const git_repository *repo);
   ]])
 
   extra_cdefs_done = true
@@ -325,6 +327,56 @@ function M.open_repo(path, search)
   end
 
   return repo, err
+end
+
+--------------------------------------------------------------------------------
+-- Repository Discovery
+--------------------------------------------------------------------------------
+
+-- libgit2 paths end in "/" (git_repository_workdir, _path, _commondir);
+-- git's rev-parse answers and every neogit consumer use the bare directory.
+local function without_trailing_slash(path)
+  local stripped = path:gsub("/+$", "")
+  return stripped ~= "" and stripped or "/"
+end
+
+---Repository Discovery in-process (ADR-0006, .wayfinder/adr/0006): the
+---upward search `git rev-parse` performs, through git_repository_open_ext
+---with no flags. With no flags the search stops at filesystem boundaries
+---and ownership is validated against safe.directory, exactly like git; the
+---environments where libgit2 would disagree with git (the GIT_* variables)
+---are routed to the git process by the caller and never get here.
+---@param path string directory to start the search from
+---@return { worktree_root: string, worktree_git_dir: string, git_dir: string }? nil when no repository with a working tree contains `path`
+function M.discover(path)
+  M.assert_available()
+  ensure_extra_cdefs()
+  local git2 = vendored_require("core.git2")
+  local lg2 = vendored_require("core.libgit2")
+
+  local repo, err = git2.Repository.open(path, true)
+  if not repo then
+    logger.debug(("[GIT2]: discover: %s: %s"):format(path, M.git_result(err, "").message))
+    return nil
+  end
+
+  local workdir = repo:workdir()
+  if not workdir then
+    -- A bare repository: git's batch fails on --show-toplevel.
+    return nil
+  end
+
+  local common = lg2.C.git_repository_commondir(repo.repo)
+  local commondir = common and ffi.string(common) or ""
+  if commondir == "" then
+    commondir = repo.path
+  end
+
+  return {
+    worktree_root = without_trailing_slash(workdir),
+    worktree_git_dir = without_trailing_slash(repo.path),
+    git_dir = without_trailing_slash(commondir),
+  }
 end
 
 ---Run `fn` against a freshly opened repository (single-shot queries; the

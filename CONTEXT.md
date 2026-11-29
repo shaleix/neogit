@@ -101,18 +101,27 @@ siblings follow, `└` on the last child's own row. The base column under a
 section header never carries a marker.
 _Avoid_: graph lines (that's Commit Graph), tree connectors
 
+### Repository Discovery
+
+Finding which repository a directory belongs to — its worktree root and
+git directories. Every open starts with it; nothing about the repository
+is known before it.
+_Avoid_: repo detection, repo lookup, rev-parse
+
 ### Cold Open
 
-The span between opening the status buffer and the completion of its first
-refresh wave: the buffer paints the banner and a loading line, and the
-Banner Transition (when enabled) plays. Ends the moment repository state
-first becomes ready.
+The span from the start of an open until the moment its first Refresh Wave
+settles. The first Refresh Wave starts before the window: when it has
+already settled, the window opens straight onto its content; otherwise the
+banner shows from the start, with a loading line until the first Section is
+ready, and the Banner Transition (when enabled) plays throughout.
 _Avoid_: first open (session-dependent), startup, splash screen
 
 ### Banner Transition
 
 The Cold Open animation that pulses the banner between dimmed and full
-gradient colors for as long as repository state is still loading, settling
-on the final colors the moment state becomes ready. Never plays on later
-opens, and never shows without the banner.
+gradient colors until the first Refresh Wave settles, then rests on the
+final colors — it keeps pulsing while Sections are still arriving under
+Progressive Reveal. Never plays when the window opens onto already-settled
+content, never on later opens, and never shows without the banner.
 _Avoid_: loading banner (that's the in-buffer operation indicator), spinner

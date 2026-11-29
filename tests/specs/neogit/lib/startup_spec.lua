@@ -1,6 +1,6 @@
--- Startup behavior: single first refresh on the status-open path, rev-parse
--- metadata reuse, and lazy submodule info. Uses a vim.system spy to count
--- spawned git processes.
+-- Startup behavior: single first refresh on the status-open path, in-process
+-- repository discovery (no processes), and lazy submodule info. Uses a
+-- vim.system spy to count spawned git processes.
 local Repo = require("neogit.lib.git.repository")
 local cli = require("neogit.lib.git").cli
 local status_buf = require("neogit.buffers.status")
@@ -37,7 +37,7 @@ local function spy_git(fn)
 end
 
 describe("startup: repo metadata reuse (cli.repo_info)", function()
-  it("answers all four queries with a single git process, then caches", function()
+  it("answers all four queries without a process, then caches", function()
     local dir = workdir()
 
     local _, calls = spy_git(function()
@@ -47,7 +47,7 @@ describe("startup: repo metadata reuse (cli.repo_info)", function()
       assert.truthy(info.git_dir:match("%.git$"))
       assert.is_true(info.inside)
 
-      -- cache hit: no further spawns for the same directory or the toplevel
+      -- cache hit: the same answer object, no further work
       assert.equal(cli.repo_info(dir), info)
       assert.equal(cli.worktree_root(dir), info.worktree_root)
       assert.equal(cli.git_dir(dir), info.git_dir)
@@ -55,19 +55,21 @@ describe("startup: repo metadata reuse (cli.repo_info)", function()
       assert.equal(cli.is_inside_worktree(dir), true)
     end)
 
-    assert.equal(1, #calls, "expected exactly one git process, got: " .. vim.inspect(calls))
+    assert.equal(0, #calls, "discovery is in-process, got: " .. vim.inspect(calls))
   end)
 
   it("aliases the cache under the worktree root for the neogit.open path", function()
     local dir = workdir()
+    vim.uv.fs_mkdir(dir .. "/nested", 493)
 
     local _, calls = spy_git(function()
-      local root = cli.worktree_root(dir) -- construct_opts does this
+      local root = cli.worktree_root(dir .. "/nested") -- construct_opts does this
       local info = cli.repo_info(root) -- Repo.new does this
       assert.equal(root, info.worktree_root)
+      assert.equal(cli.repo_info(dir .. "/nested"), info)
     end)
 
-    assert.equal(1, #calls, "expected one process total, got: " .. vim.inspect(calls))
+    assert.equal(0, #calls, "expected no process at all, got: " .. vim.inspect(calls))
   end)
 end)
 
@@ -92,7 +94,7 @@ describe("startup: first refresh on the status-open path", function()
     assert.is_nil(repo._refresh_task, "autorefresh=false must not dispatch a refresh")
   end)
 
-  it("the open path spawns zero git processes between instance and refresh", function()
+  it("the open path spawns no git process before the first refresh", function()
     local repo, calls = spy_git(function()
       local r = Repo.instance(dir, { autorefresh = false })
       status_buf.new(config.values, r.worktree_root, dir) -- registers, must not spawn
@@ -100,12 +102,34 @@ describe("startup: first refresh on the status-open path", function()
     end)
 
     assert.is_nil(repo._refresh_task)
-    for _, c in ipairs(calls) do
-      assert.truthy(
-        c:find("rev-parse", 1, true) or c:find("config", 1, true),
-        "unexpected spawn during open path: " .. c
-      )
-    end
+    assert.equal(0, #calls, "unexpected spawn during open path: " .. vim.inspect(calls))
+  end)
+
+  it("completes an instance registered outside a repository once one exists", function()
+    local plain = vim.fn.tempname()
+    vim.uv.fs_mkdir(plain, 493)
+
+    local repo = Repo.instance(plain, { autorefresh = false })
+    assert.equal("", repo.worktree_root)
+    assert.is_nil(repo._refresh_task)
+
+    -- Still no repository: the same shell comes back, and nothing spawns.
+    local _, calls = spy_git(function()
+      assert.equal(repo, Repo.instance(plain))
+      assert.equal("", repo.worktree_root)
+    end)
+    assert.equal(0, #calls, vim.inspect(calls))
+
+    local r = vim.system({ "git", "-C", plain, "init", "-q" }):wait()
+    assert.equal(0, r.code, r.stderr)
+    -- The cached "outside" answer stands until it is announced.
+    assert.equal("", Repo.instance(plain).worktree_root)
+
+    cli.invalidate_repo_info(plain)
+    assert.equal(repo, Repo.instance(plain), "same instance, completed in place")
+    assert.equal(vim.fn.resolve(plain), repo.worktree_root)
+    assert.equal(vim.fn.resolve(plain) .. "/.git", repo.git_dir)
+    assert.equal(vim.fn.resolve(plain) .. "/.git", repo.worktree_git_dir)
   end)
 end)
 

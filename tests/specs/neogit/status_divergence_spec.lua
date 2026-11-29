@@ -207,7 +207,8 @@ describe("status Head Line divergence counters", function()
     local text = buffer_text(buf)
 
     assert.truthy(text:find("Recent Commits", 1, true), "Recent Commits must render while ahead:\n" .. text)
-    assert.truthy(text:match("%* %x+ t local%-only"), "the ahead commit must be listed:\n" .. text)
+    -- graph-style agnostic: the commit glyph is whatever graph_style draws
+    assert.truthy(text:match("%x+ t local%-only\n"), "the ahead commit must be listed:\n" .. text)
   end)
 
   it("clears ↑N from the Head line after a successful push", function()

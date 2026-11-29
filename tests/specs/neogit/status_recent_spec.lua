@@ -88,7 +88,10 @@ end
 neogit.setup { filewatcher = { enabled = false }, disable_context_highlighting = true }
 
 describe("status Recent Commits rows", function()
-  it("renders the Commit Graph with author initials after the hash", function()
+  it("renders the ascii Commit Graph with author initials after the hash", function()
+    -- The row format of the ascii graph (`git log --graph`); the default
+    -- unicode style draws other glyphs (see the next example).
+    config.values.graph_style = "ascii"
     local dir = workdir()
     local buf = open_status(dir)
     local text = table.concat(vim.api.nvim_buf_get_lines(buf.buffer.handle, 0, -1, false), "\n")
@@ -115,6 +118,21 @@ describe("status Recent Commits rows", function()
 
     -- rows stay left-aligned: no author/date right-margin text bleeds in
     assert.falsy(text:match("[^\n]*ago"), "no relative dates may render:\n" .. text)
+    config.values.graph_style = "unicode"
+  end)
+
+  it("draws the unicode Commit Graph by default, with author initials after the hash", function()
+    local dir = workdir()
+    local buf = open_status(dir)
+    local text = table.concat(vim.api.nvim_buf_get_lines(buf.buffer.handle, 0, -1, false), "\n")
+
+    -- linear commits: "•  <hash> sh <subject>" - a unicode lane is two
+    -- columns wide, so the glyph is followed by two spaces
+    assert.truthy(
+      text:match("•  (%x+) (sh) linear two\n"),
+      "linear row must match '•  <hash> sh linear two':\n" .. text
+    )
+    assert.falsy(text:match("%* %x+ "), "no ascii graph glyph under the default style:\n" .. text)
   end)
 
   it("connector rows are pure decoration - not items, skipped by item navigation", function()

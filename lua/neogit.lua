@@ -112,27 +112,40 @@ local function open_popup(name)
   end
 end
 
----Phase 2 completion for the two-phase status open: fill the provisional
----repo in place with the discovered metadata (every Repo.instance(cwd)
----caller sees the real repository from then on) and hand it to the status
----buffer, which attaches what `open` deferred and drives the first refresh.
-local function bind_and_refresh(instance, info)
-  local Repo = require("neogit.lib.git.repository")
-  local repo = Repo.instance(instance.cwd)
-  Repo.bind(repo, info)
-  instance:bind_repository(repo)
+---Repository Discovery for an open path, offering to initialize the
+---repository when there is none. Runs before anything opens (ADR-0006,
+---.wayfinder/adr/0006): discovery is in-process, so there is nothing to
+---wait for.
+---@param dir string
+---@return boolean inside false when there is no repository and the user declined to create one
+local function ensure_repository(dir)
+  local git = require("neogit.lib.git")
+
+  if git.cli.is_inside_worktree(dir) then
+    return true
+  end
+
+  local input = require("neogit.lib.input")
+  if not input.get_permission(("Initialize repository in %s?"):format(dir)) then
+    M.notification.error("The current working directory is not a git repository")
+    return false
+  end
+
+  git.init.create(dir)
+  -- The "not a repository" answer is cached; drop it so the repository
+  -- that now exists is the one discovered from here on.
+  git.cli.invalidate_repo_info(dir)
+
+  return true
 end
 
 local function open_status_buffer(opts)
   local status = require("neogit.buffers.status")
   local config = require("neogit.config")
-  local git = require("neogit.lib.git")
+  local Repo = require("neogit.lib.git.repository")
 
-  -- Double-open guard: a second :Neogit while a previous open (possibly
-  -- with discovery still in flight) already shows this buffer only focuses
-  -- it - a second discovery/bind must not race the first one. The refresh
-  -- still runs (today's open():dispatch_refresh() semantics); on a still
-  -- provisional repo it is a guarded no-op.
+  -- Double-open guard: a second :Neogit while this buffer is visible only
+  -- focuses it, then refreshes.
   local existing = status.instance(opts.cwd)
   if existing and existing.buffer and existing.buffer:is_visible() then
     existing:open(opts.kind)
@@ -140,58 +153,19 @@ local function open_status_buffer(opts)
     return
   end
 
-  -- Phase 1 - optimistic open, ZERO git processes: show the status window
-  -- right away on a provisional repo (paths empty, counts as un-refreshed),
-  -- so the cold-open render (banner pulse + loading line) is on screen
-  -- while discovery runs.
-  local Repo = require("neogit.lib.git.repository")
-  local repo = Repo.instance(opts.cwd, { autorefresh = false, provisional = true })
-  local instance = status.new(config.values, repo.worktree_root, opts.cwd)
-  instance:open(opts.kind)
-
-  if not repo.provisional then
-    -- Warm cache: the instance already existed bound (an earlier open or
-    -- Repo.instance caller created it, rev-parse cached) - nothing to
-    -- discover, just today's post-open refresh.
-    instance:bind_repository(repo)
+  if not ensure_repository(opts.cwd) then
     return
   end
 
-  -- Phase 2 - discovery, off the synchronous path: open() must not launch
-  -- any git process, so the single async rev-parse batch starts on the next
-  -- event-loop turn, with the window already on screen.
-  instance._pending_binding = true
-  vim.schedule(function()
-    -- Closed again before discovery even started (fast toggle): leave the
-    -- provisional repo behind, nothing is watching it.
-    if not instance.buffer then
-      return
-    end
+  local repo = Repo.instance(opts.cwd, { autorefresh = false })
+  local instance = status.new(config.values, repo.worktree_root, opts.cwd)
 
-    git.cli.repo_info_async(opts.cwd, function(info)
-      if not info.inside then
-        local input = require("neogit.lib.input")
-        if input.get_permission(("Initialize repository in %s?"):format(opts.cwd)) then
-          git.init.create(opts.cwd)
-          -- The "not a repository" answer is cached; drop it so the re-run
-          -- sees the freshly created repository.
-          git.cli.invalidate_repo_info(opts.cwd)
-          git.cli.repo_info_async(opts.cwd, function(retried)
-            bind_and_refresh(instance, retried)
-          end)
-        else
-          -- Restore the old net effect of declining: an error and NO status
-          -- buffer (the just-opened window closes; the pulse cleans up via
-          -- the buffer's on_detach).
-          M.notification.error("The current working directory is not a git repository")
-          instance:close()
-        end
-        return
-      end
-
-      bind_and_refresh(instance, info)
-    end)
-  end)
+  -- The first refresh wave starts before the window (ADR-0006). It is
+  -- in-process, so it usually settles right here on this line, and the
+  -- window opens straight onto its content. Only a wave still in flight
+  -- (a git process inside a section) shows the loading placeholder.
+  instance:refresh(nil, "open")
+  instance:open(opts.kind)
 end
 
 ---@alias Popup
@@ -242,18 +216,12 @@ function M.open(opts)
   local git = require("neogit.lib.git")
 
   if opts[1] ~= nil then
-    -- Popup path: unchanged synchronous behavior - repository discovery
-    -- (and the init-repo interaction) happen before anything opens.
+    -- Popup path: repository discovery (and the init-repo interaction)
+    -- happen before anything opens.
     opts = construct_opts(opts)
 
-    if not git.cli.is_inside_worktree(opts.cwd) then
-      local input = require("neogit.lib.input")
-      if input.get_permission(("Initialize repository in %s?"):format(opts.cwd)) then
-        git.init.create(opts.cwd)
-      else
-        M.notification.error("The current working directory is not a git repository")
-        return
-      end
+    if not ensure_repository(opts.cwd) then
+      return
     end
 
     local a = require("neogit.lib.async")
@@ -265,9 +233,8 @@ function M.open(opts)
       git.repo:dispatch_refresh { source = "popup", callback = cb }
     end)()
   else
-    -- Status path: two-phase optimistic open. Provisional cwd is whatever
-    -- the caller gave (expanded) or the editor cwd - resolved against the
-    -- real repository asynchronously AFTER the window is visible.
+    -- Status path: cwd is whatever the caller gave (expanded) or the
+    -- editor cwd.
     if opts.cwd and not opts.no_expand then
       opts.cwd = vim.fn.expand(opts.cwd)
     end

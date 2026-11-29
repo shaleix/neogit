@@ -886,28 +886,69 @@ local configurations = {
 --- worktree_root_of_cwd() returns the git repo of the cwd, which can change anytime
 --- after worktree_root_of_cwd() has been called.
 
----All startup repository metadata from ONE `git rev-parse` process, cached per
----directory (and aliased under the worktree root, so callers that first
----resolve a directory to its toplevel — the neogit.open path — do not spawn
----a second time). Cached for the process lifetime: repo metadata does not
----move underneath a running session.
+---All startup repository metadata, cached per directory (and aliased under
+---the worktree root, so callers that first resolve a directory to its
+---toplevel — the neogit.open path — never discover twice). Cached for the
+---process lifetime: repo metadata does not move underneath a running
+---session, and a `git init` that does is announced through
+---invalidate_repo_info().
 ---@param dir string
 ---@return { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
 local repo_info_cache = {}
--- In-flight async discoveries, for coalescing (see repo_info_async).
-local repo_info_pending = {}
 
----Parse a finished `git rev-parse` metadata batch and fill the cache (under
----the resolved directory and, when inside a repo, its worktree root alias).
----Shared by the sync and async flavors so they get identical semantics.
+---Environment variables under which libgit2's discovery would not agree
+---with git's (ADR-0006, .wayfinder/adr/0006): `GIT_DIR` is only consulted
+---for a NULL start path, `GIT_WORK_TREE` is handled differently and
+---`GIT_COMMON_DIR` is unsupported; the config sources `GIT_CONFIG_*` name
+---are read only with FROM_ENV (`GIT_CONFIG_COUNT` never). Any of them set:
+---the real `git rev-parse` batch answers instead.
+local DISCOVERY_ENV = {
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_NOSYSTEM",
+}
+
+local function first_discovery_env()
+  for _, name in ipairs(DISCOVERY_ENV) do
+    if vim.env[name] ~= nil then
+      return name
+    end
+  end
+  return nil
+end
+
+---@return { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
+local function outside()
+  return { worktree_root = "", worktree_git_dir = "", git_dir = "", inside = false }
+end
+
+---Cache a discovery result (under the resolved directory and, when inside a
+---repository, its worktree root alias).
+---@param info { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
+---@param resolved string normalized directory the discovery started from
+---@return { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
+local function remember(info, resolved)
+  repo_info_cache[resolved] = info
+  if info.worktree_root ~= "" then
+    repo_info_cache[vim.fs.normalize(info.worktree_root)] = info
+  end
+
+  return info
+end
+
+---Parse a finished `git rev-parse` metadata batch.
 ---@param result { code: integer, stdout: string } completed vim.system result
 ---@param resolved string normalized directory the batch ran in
 ---@return { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
-local function store_repo_info(result, resolved)
+local function parse_repo_info(result, resolved)
   if result.code ~= 0 then
-    local outside = { worktree_root = "", worktree_git_dir = "", git_dir = "", inside = false }
-    repo_info_cache[resolved] = outside
-    return outside
+    return outside()
   end
 
   local lines = vim.split(vim.trim(result.stdout), "\n")
@@ -922,28 +963,21 @@ local function store_repo_info(result, resolved)
     git_dir = vim.fs.normalize(resolved .. "/" .. common_dir)
   end
 
-  local info = {
+  return {
     worktree_root = toplevel,
     worktree_git_dir = worktree_git_dir,
     git_dir = git_dir,
     inside = inside,
   }
-
-  repo_info_cache[resolved] = info
-  if toplevel ~= "" then
-    repo_info_cache[vim.fs.normalize(toplevel)] = info
-  end
-
-  return info
 end
 
-local function repo_info(dir)
-  local resolved = vim.fs.normalize(dir)
-  local cached = repo_info_cache[resolved]
-  if cached then
-    return cached
-  end
-
+---Discovery through the real git process: the exact batch that was the only
+---implementation before ADR-0006, kept for the environments libgit2 cannot
+---reproduce.
+---@param dir string
+---@param resolved string normalized directory the batch runs in
+---@return { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
+local function repo_info_via_git(dir, resolved)
   local result = vim
     .system({
       get_git_executable(),
@@ -957,55 +991,56 @@ local function repo_info(dir)
     }, { text = true })
     :wait()
 
-  return store_repo_info(result, resolved)
+  return parse_repo_info(result, resolved)
 end
 
----Async twin of repo_info(): the same single `git rev-parse` batch and the
----same cache, delivered callback-style (always on the main loop) so the
----two-phase status open can show the window before discovery runs. A
----completed run of either flavor satisfies later calls of the other;
----concurrent calls for the same directory share one process.
+---Discovery in-process (libgit2). Agrees with `rev-parse` for every
+---directory layout guarded by tests/specs/neogit/lib/repo_discovery_spec.lua.
 ---@param dir string
----@param callback fun(info: { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean })
-local function repo_info_async(dir, callback)
+---@return { worktree_root: string, worktree_git_dir: string, git_dir: string, inside: boolean }
+local function repo_info_via_libgit2(dir)
+  local found = require("neogit.lib.git2").discover(dir)
+  if not found then
+    return outside()
+  end
+
+  -- git started inside the git directory names no repository ("this
+  -- operation must be run in a work tree"); libgit2 finds its owner.
+  -- Compare physical paths: a symlinked route into .git must not slip by.
+  local start = vim.fs.normalize(vim.fn.resolve(vim.fn.fnamemodify(dir, ":p")))
+  for _, gitdir in ipairs { found.git_dir, found.worktree_git_dir } do
+    if start == gitdir or start:sub(1, #gitdir + 1) == gitdir .. "/" then
+      return outside()
+    end
+  end
+
+  return {
+    worktree_root = found.worktree_root,
+    worktree_git_dir = found.worktree_git_dir,
+    git_dir = found.git_dir,
+    inside = true,
+  }
+end
+
+local function repo_info(dir)
   local resolved = vim.fs.normalize(dir)
   local cached = repo_info_cache[resolved]
   if cached then
-    callback(cached)
-    return
+    return cached
   end
 
-  local pending = repo_info_pending[resolved]
-  if pending then
-    pending[#pending + 1] = callback
-    return
+  local env = first_discovery_env()
+  if env then
+    require("neogit.logger").debug(("[CLI]: repository discovery via git: %s is set"):format(env))
+    return remember(repo_info_via_git(dir, resolved), resolved)
   end
-  repo_info_pending[resolved] = { callback }
 
-  vim.system({
-    get_git_executable(),
-    "-C",
-    dir,
-    "rev-parse",
-    "--show-toplevel",
-    "--absolute-git-dir",
-    "--git-common-dir",
-    "--is-inside-work-tree",
-  }, { text = true }, function(result)
-    vim.schedule(function()
-      local info = store_repo_info(result, resolved)
-      local waiters = repo_info_pending[resolved] or {}
-      repo_info_pending[resolved] = nil
-      for _, cb in ipairs(waiters) do
-        cb(info)
-      end
-    end)
-  end)
+  return remember(repo_info_via_libgit2(dir), resolved)
 end
 
----Forget cached repo metadata for dir (and its worktree-root alias). The
----two-phase open needs this after `git init` created a repository where the
----cached answer said there was none.
+---Forget cached repo metadata for dir (and its worktree-root alias).
+---`git init` creates a repository where the cached answer said there was
+---none; every code path that runs it calls this.
 ---@param dir string
 local function invalidate_repo_info(dir)
   local resolved = vim.fs.normalize(dir)
@@ -1291,7 +1326,6 @@ local cli = setmetatable({
   git_dir = git_dir,
   is_inside_worktree = is_inside_worktree,
   repo_info = repo_info,
-  repo_info_async = repo_info_async,
   invalidate_repo_info = invalidate_repo_info,
 }, meta)
 

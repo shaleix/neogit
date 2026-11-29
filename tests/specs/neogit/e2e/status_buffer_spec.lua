@@ -503,8 +503,8 @@ describe("Status Buffer", function()
       file:close()
 
       -- No `status.register` patch-up here on purpose: the buffer must
-      -- learn its submodules through the regular two-phase open (the
-      -- lookups used to be keyed by the provisional, empty root).
+      -- learn its submodules through the regular open (the lookups are
+      -- keyed by the worktree root, which discovery has settled by then).
       nvim:refresh()
     end)
 

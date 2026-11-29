@@ -336,7 +336,11 @@ describe("Remote Popup", function()
           return e2e.git(workdir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/stale")
         end
 
-        assert.equals("refs/remotes/origin/stale\n", stale_ref(), "precondition: the stale tracking ref must exist")
+        assert.equals(
+          "refs/remotes/origin/stale\n",
+          stale_ref(),
+          "precondition: the stale tracking ref must exist"
+        )
 
         nvim:keys("p")
         assert.truthy(nvim:wait_for_finder(), "remote picker did not open")

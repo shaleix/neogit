@@ -88,7 +88,12 @@ Neovim 0.10 or later, the `git` command-line tool, and a system libgit2
 shared library (1.7 through 1.9). Neogit reads repository state in-process
 through libgit2, so the library is required: without it Neogit refuses to open
 and says how to install it (or how to point `libgit2_path` at it). Write
-operations and interactive flows still run the `git` command line.
+operations and interactive flows still run the `git` command line. Opening
+the status buffer starts no git process either: the repository is
+discovered in-process. One is started when a `GIT_DIR` / `GIT_WORK_TREE` /
+`GIT_CONFIG_*`-style environment variable is set (discovery then asks git,
+the only thing that agrees with that environment), and
+`graph_style = "ascii"` starts one for the commit graph.
 
 ==============================================================================
 STATUS BUFFER HEAD LINE        *neogit_head_line* *neogit_repository_details_buffer*
@@ -190,10 +195,10 @@ diffs. The buffer is a snapshot - it never refreshes; close it with `q` or
         interval = 1000,
         enabled = true,
     },
-    -- "ascii"   is the graph the git CLI generates
+    -- "ascii"   is the graph the git CLI generates (it runs `git log --graph`, the one git process a cold open can still start)
     -- "unicode" is the graph like https://github.com/rbong/vim-flog
     -- "kitty"   is the graph like https://github.com/isakbm/gitgraph.nvim - use https://github.com/rbong/flog-symbols if you don't use Kitty
-    graph_style = "ascii",
+    graph_style = "unicode",
     -- Show relative date by default. When set, use `strftime` to display dates
     commit_date_format = nil,
     log_date_format = nil,

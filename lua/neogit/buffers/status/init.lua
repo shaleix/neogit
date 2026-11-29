@@ -70,9 +70,8 @@ end
 ---Submodule/parent-repo lookups each spawn a git process and are only
 ---needed for navigation actions, so compute them lazily on first access
 ---instead of blocking buffer creation. Results (including nils) are cached.
----Keyed by the instance's worktree root, which must be final by the time
----this runs: a provisional instance (two-phase open) has an empty root
----until bind_repository() re-registers it.
+---Keyed by the instance's worktree root: an instance without one would have
+---nothing to register here and nothing to look up.
 ---@param instance StatusBuffer
 local function register_submodule_info(instance)
   if instance.root == "" then
@@ -331,8 +330,6 @@ function M:open(kind)
       -- Buffer gone mid-pulse: restore the captured group definitions so the
       -- banner transition cannot leak past the status buffer's lifetime.
       banner_transition.finish()
-      -- Two-phase open: while the repo is still provisional nothing was
-      -- registered (see `after`), so there is nothing to unregister.
       if self._watcher_registered then
         Watcher.instance(self.root):unregister(self)
         self._watcher_registered = false
@@ -351,10 +348,11 @@ function M:open(kind)
     end,
     render = function(buffer)
       -- Cold open: the first refresh wave (which fetches status, HEAD commit
-      -- info, recent commits, ...) is still in flight and state is empty, so
-      -- render the loading placeholder. The refresh completion callback's
-      -- redraw replaces it with real content. Warm re-opens of an already
-      -- refreshed repo render the existing state directly.
+      -- info, recent commits, ...) starts before the window. It has usually
+      -- settled by now and the content renders directly; while a section is
+      -- still in flight (a git process), the loading placeholder renders and
+      -- the refresh completion callback's redraw replaces it. Warm re-opens
+      -- of an already refreshed repo render the existing state directly.
       local repo = Repo.instance(self.cwd)
       -- Same width the real render (redraw) uses, so the banner does not
       -- jump sideways when the loading placeholder is replaced. The buffer
@@ -369,15 +367,10 @@ function M:open(kind)
     ---@param buffer Buffer
     ---@param _win any
     after = function(buffer, _win)
-      -- Two-phase open: while the repo is still provisional (async discovery
-      -- in flight) there is no real root to watch and no git_dir to publish,
-      -- and both lookups would spawn git - bind_repository() runs these once
-      -- discovery has landed.
-      if self:repo_bound() then
-        Watcher.instance(self.root):register(self)
-        self._watcher_registered = true
-        vim.b.neogit_git_dir = git.repo.git_dir
-      end
+      Watcher.instance(self.root):register(self)
+      self._watcher_registered = true
+      vim.b.neogit_git_dir = Repo.instance(self.cwd).git_dir
+
       -- Best-effort immediate anchor (when state is already rendered). The
       -- authoritative anchor lands in redraw after the first refresh: at open
       -- time the repo may not be refreshed yet.
@@ -413,6 +406,16 @@ function M:open(kind)
       end,
     },
   }
+
+  -- A first wave that settled before the window existed (an all-in-process
+  -- wave does, see open_status_buffer) completes now that there is a
+  -- window: StatusRefreshed never fires ahead of the window it describes.
+  -- The render above already drew the settled state, so no redraw.
+  if self._settle_on_open then
+    local settle = self._settle_on_open
+    self._settle_on_open = nil
+    settle()
+  end
 
   -- Banner pulse: cold open only (first refresh wave still in flight), and
   -- it runs for as long as that loading phase lasts. Warm re-opens of an
@@ -452,13 +455,9 @@ function M:open(kind)
 
   -- Background auto-fetch once per open (never part of a refresh cycle):
   -- keeps the Head line's ↓N behind counter current when the remote moved
-  -- since the last manual fetch. Two-phase open: with discovery still in
-  -- flight there is no repository to fetch in (and probing would spawn git),
-  -- so bind_repository() schedules the fetch once it binds.
+  -- since the last manual fetch.
   vim.schedule(function()
-    if self:repo_bound() then
-      require("neogit.lib.git.autofetch").trigger(self)
-    end
+    require("neogit.lib.git.autofetch").trigger(self)
   end)
 
   return self
@@ -499,51 +498,6 @@ function M:focus()
   end
 end
 
----Whether this buffer's repository is fully bound (two-phase optimistic
----open): provisional instances carry empty paths until the async discovery
----lands and Repo.bind fills them.
----@return boolean
-function M:repo_bound()
-  return not Repo.instance(self.cwd).provisional
-end
-
----Phase 2 of the two-phase optimistic open: discovery landed. Run what
----`open` deferred while the repo was provisional (watcher registration,
----buffer git-dir var, background auto-fetch), then drive the first
----refresh. Safe when the buffer is already gone (user closed it while
----discovery ran) - the repo stays bound either way, and every later
----refresh is a plain no-op guarded redraw.
----@param repo NeogitRepo
-function M:bind_repository(repo)
-  -- The handle can be wiped while discovery runs (user closes the window /
-  -- :%bwipeout): nothing left to attach or refresh.
-  if not self.buffer or not vim.api.nvim_buf_is_valid(self.buffer.handle) then
-    return
-  end
-
-  if self._pending_binding then
-    self._pending_binding = false
-    self.root = repo.worktree_root
-    -- The root is only final now: register the submodule/parent-repo
-    -- lookups under it (they were skipped while it was empty). Without
-    -- this, has_submodule() answers false forever - <cr> on a submodule
-    -- row opens the directory as a file - and `gp` cannot find the parent.
-    register_submodule_info(self)
-    Watcher.instance(self.root):register(self)
-    self._watcher_registered = true
-    self.buffer:call(function()
-      vim.b.neogit_git_dir = repo.git_dir
-    end)
-    -- Mirror open()'s once-per-open auto-fetch, now that a repository
-    -- exists to fetch in.
-    vim.schedule(function()
-      require("neogit.lib.git.autofetch").trigger(self)
-    end)
-  end
-
-  self:dispatch_refresh()
-end
-
 function M:refresh(partial, reason)
   logger.debug("[STATUS] Beginning refresh from " .. (reason or "UNKNOWN"))
 
@@ -568,12 +522,25 @@ function M:refresh(partial, reason)
     source = "status",
     partial = partial,
     callback = function()
-      -- First refresh wave after a cold open landed: stop the banner pulse
-      -- and jump its groups back to their exact definitions.
+      -- A refresh wave landed: stop the banner pulse and jump its groups
+      -- back to their exact definitions.
       banner_transition.finish()
-      self:redraw(cursor, view)
-      event.send("StatusRefreshed")
-      logger.info("[STATUS] Refresh complete")
+
+      local settled = function()
+        event.send("StatusRefreshed")
+        logger.info("[STATUS] Refresh complete")
+      end
+
+      if self.buffer then
+        self:redraw(cursor, view)
+        settled()
+      else
+        -- The wave settled before the window existed (the first wave of an
+        -- open starts first and can finish in-process): complete it once
+        -- open() has created the window. Its render already draws the
+        -- settled state, so no redraw.
+        self._settle_on_open = settled
+      end
     end,
   }
 end
@@ -583,7 +550,9 @@ end
 ---@param fold_state table? explicit fold state to restore (e.g. captured by
 ---the watcher before dispatching a refresh)
 function M:redraw(cursor, view, fold_state)
-  if not self.buffer then
+  -- Also gone when wiped behind our back (bufhidden=wipe: the window closed
+  -- while a wave was still in flight) - the instance keeps the handle.
+  if not self.buffer or not self.buffer:is_valid() then
     logger.debug("[STATUS] Buffer no longer exists - bail")
     return
   end
@@ -597,10 +566,9 @@ function M:redraw(cursor, view, fold_state)
   end
 
   local repo = Repo.instance(self.cwd)
-  -- The loading flag follows the repo exactly like the cold-open render:
-  -- a redraw racing the first refresh - or arriving while the two-phase
-  -- open is still unbound - keeps the placeholder instead of flashing an
-  -- empty sections UI.
+  -- The loading flag follows the repo exactly like the cold-open render: a
+  -- redraw racing the first refresh keeps the placeholder instead of
+  -- flashing an empty sections UI.
   self.buffer.ui:render(unpack(ui.Status(repo.state, self.config, not repo._refreshed, width)))
 
   if fold_state then

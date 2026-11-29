@@ -36,6 +36,10 @@ M.init_repo = function()
   end
 
   M.create(directory)
+  -- The "not a repository" answer is cached: drop it, so the repository
+  -- that now exists is the one discovered from here on (the chdir this
+  -- flow scheduled re-reads it when it runs).
+  git.cli.invalidate_repo_info(directory)
   if status.is_open() then
     status.instance():dispatch_refresh(nil, "InitRepo")
   end
