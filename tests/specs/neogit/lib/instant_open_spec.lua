@@ -130,6 +130,25 @@ local function with_prompt(answer, fn)
   return prompts, errors
 end
 
+local function wait_settled(seen)
+  return vim.wait(10000, function()
+    return seen.count >= 1
+  end, 5)
+end
+
+-- A synchronous task that takes long, the way a big repository's status
+-- scan or reference map does: it blocks the main thread for `ms` before
+-- doing its work.
+local function block_for(repo, name, ms)
+  local original = repo.lib[name]
+  repo.lib[name] = function(state, filter, ctx)
+    local deadline = vim.uv.hrtime() + ms * 1e6
+    while vim.uv.hrtime() < deadline do
+    end
+    return original(state, filter, ctx)
+  end
+end
+
 neogit.setup { filewatcher = { enabled = false }, disable_context_highlighting = true }
 
 describe(":Neogit open", function()
@@ -192,7 +211,6 @@ describe(":Neogit open", function()
   it("accepting the init prompt creates the repository and opens onto it", function()
     local dir = plain_dir()
     vim.cmd.cd(dir)
-
     with_prompt(true, function()
       neogit.open { kind = "split" }
     end)
@@ -346,5 +364,76 @@ describe(":Neogit open", function()
     assert.equal(vim.fn.resolve(fresh), Repo.instance(fresh).worktree_root)
     assert.truthy(buf.buffer and buf.buffer:is_visible())
     assert.falsy(buffer_contains(buf, LOADING), "the placeholder must be replaced")
+  end)
+
+  it("shows the window before refreshing when it is opened again", function()
+    local dir = workdir()
+    vim.cmd.cd(dir)
+    local seen = observe_refreshed(dir)
+    neogit.open { kind = "split" }
+    assert.truthy(wait_settled(seen), "the first wave must settle")
+    local buf = status_buf.instance(dir)
+
+    -- A refresh that takes a while ...
+    block_for(Repo.instance(dir), "update_status", 150)
+    local before = seen.count
+    local buffer_handle = buf.buffer.handle
+    neogit.close()
+    assert.falsy(buf.buffer, "closed: the buffer is gone")
+    -- The next command is a later one, as for a user: the window close a
+    -- buffer schedules for the next turn has run by then.
+    vim.wait(20)
+    assert.falsy(vim.api.nvim_buf_is_valid(buffer_handle), "the window closed and wiped the buffer")
+
+    neogit.open { kind = "split" }
+
+    -- ... does not hold the window back: the previous state is on screen
+    assert.truthy(buf.buffer and buf.buffer:is_visible(), "the window is up at once")
+    assert.truthy(buffer_contains(buf, "Recent Commits"), "with the previous state, not a placeholder")
+    assert.falsy(buffer_contains(buf, LOADING))
+    assert.equal(before, seen.count, "the refresh has not run yet")
+
+    assert.truthy(
+      vim.wait(10000, function()
+        return seen.count > before
+      end, 5),
+      "the refresh runs behind the window"
+    )
+    assert.truthy(seen.window_up_every_time)
+  end)
+
+  it("reports a wave that settles after the buffer was closed, once", function()
+    local dir = workdir()
+    vim.cmd.cd(dir)
+    local seen = observe_refreshed(dir)
+
+    -- ascii is drawn by `git log --graph`: the wave is still running when
+    -- open() returns, with the window up on the placeholder.
+    config.values.graph_style = "ascii"
+    local ok, err = pcall(function()
+      neogit.open { kind = "split" }
+      local buf = status_buf.instance(dir)
+      assert.truthy(buffer_contains(buf, LOADING), "fixture: the wave is in flight")
+      assert.equal(0, seen.count)
+      neogit.close()
+
+      assert.truthy(wait_settled(seen), "the wave still settles, and still reports it")
+
+      -- ... and nothing of it is carried over to the next open, which
+      -- reports its own refresh and nothing more.
+      vim.wait(20)
+      neogit.open { kind = "split" }
+      assert.truthy(
+        vim.wait(10000, function()
+          return seen.count >= 2
+        end, 5),
+        "the re-open's refresh reports"
+      )
+      vim.wait(200)
+      assert.equal(2, seen.count, "no stale event from the closed buffer's wave")
+    end)
+    config.values.graph_style = "unicode"
+
+    assert(ok, err)
   end)
 end)

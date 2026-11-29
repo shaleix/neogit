@@ -160,12 +160,29 @@ local function open_status_buffer(opts)
   local repo = Repo.instance(opts.cwd, { autorefresh = false })
   local instance = status.new(config.values, repo.worktree_root, opts.cwd)
 
-  -- The first refresh wave starts before the window (ADR-0006). It is
-  -- in-process, so it usually settles right here on this line, and the
-  -- window opens straight onto its content. Only a wave still in flight
-  -- (a git process inside a section) shows the loading placeholder.
+  if repo._refreshed then
+    -- Closed and opened again: the previous state is on hand, so the window
+    -- shows that right away and the refresh runs behind it. Holding the
+    -- window back for a wave that only repeats what is a moment old is what
+    -- made re-opening as slow as a first open.
+    instance:open(opts.kind)
+    instance:dispatch_refresh()
+    return
+  end
+
+  -- Cold open: the first refresh wave starts before the window (ADR-0006).
+  -- An in-process wave settles right here on this line, and the window
+  -- opens straight onto its content. One with a git process still running
+  -- goes on behind the window, on the loading placeholder until the
+  -- Progressive Reveal gate opens.
+  -- Between these two calls "no buffer" means "the window is not made yet":
+  -- a wave settling in there reports once the window exists (see the
+  -- refresh callback). Afterwards it means "closed again", and a wave that
+  -- settles then reports right away.
+  instance._open_pending = true
   instance:refresh(nil, "open")
   instance:open(opts.kind)
+  instance._open_pending = false
 end
 
 ---@alias Popup

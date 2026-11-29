@@ -706,10 +706,11 @@ end
 
 ---Length of this repository's abbreviated OIDs (git's own auto-sizing).
 ---Read straight from libgit2: routing through M.list would recurse
----(lg2_log.list -> abbreviated_size -> M.list -> lg2_log.list).
-M.abbreviated_size = util.memoize(function()
+---(lg2_log.list -> abbreviated_size -> M.list -> lg2_log.list). The cache
+---is per repository (libgit2/log.lua), not per editor cwd.
+M.abbreviated_size = function()
   return lg2_log.abbrev_size()
-end, { timeout = math.huge })
+end
 
 -- Shared with the libgit2 implementation; not public API.
 M.internal = {

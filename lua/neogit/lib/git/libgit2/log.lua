@@ -345,30 +345,50 @@ local function subject_and_body(raw)
   return subject, body
 end
 
----Length of this repository's abbreviated OIDs (git's own auto-sizing),
----from HEAD's short id, read in-process.
+---Abbreviated-OID length of one repository: git's own auto-sizing, read
+---from HEAD's short id in-process. Cached per repository - the object
+---database decides it, and one session can serve several repositories.
+---(A util.memoize wrapper keys on the editor's cwd instead, and handed the
+---first repository's length to every other repository opened from it.)
+local abbrev_lengths = {}
+
+---@param key string identifies the repository (its git directory)
+---@param repo table git2.Repository wrapper
+---@return number
+local function abbrev_length(key, repo)
+  local cached = abbrev_lengths[key]
+  if cached then
+    return cached
+  end
+
+  local lg2 = git2.binding.libgit2()
+  local out = lg2.git_buf()
+  local commit = git2.commit_of(repo, "HEAD")
+  if not commit then
+    -- an unborn HEAD has nothing to measure: ask again once there is
+    return 7
+  end
+
+  local ok = pcall(function()
+    lg2.C.git_object_short_id(out, ffi.cast("const git_object*", commit.commit))
+  end)
+  if not ok then
+    return 7
+  end
+
+  local len = tonumber(out[0].size) or 0
+  lg2.C.git_buf_dispose(out)
+  len = len > 0 and len or 7
+  abbrev_lengths[key] = len
+  return len
+end
+
+---Length of this repository's abbreviated OIDs (the repository behind the
+---global git.repo pointer).
 ---@return number
 function M.abbrev_size()
   return git2.with_repo(worktree_root(), function(repo)
-    local lg2 = git2.binding.libgit2()
-    local ffi = require("ffi")
-
-    local out = lg2.git_buf()
-    local commit = git2.commit_of(repo, "HEAD")
-    if not commit then
-      return 7
-    end
-
-    local ok = pcall(function()
-      lg2.C.git_object_short_id(out, ffi.cast("const git_object*", commit.commit))
-    end)
-    if not ok then
-      return 7
-    end
-
-    local len = tonumber(out[0].size) or 0
-    lg2.C.git_buf_dispose(out)
-    return len > 0 and len or 7
+    return abbrev_length(repo.path, repo)
   end) or 7
 end
 
@@ -383,7 +403,6 @@ end
 ---@param ctx table?
 ---@return CommitLogEntry[]
 local function walk(repo, count, order, reverse, all, revspec, ctx)
-  local log = require("neogit.lib.git.log")
   local out = {}
 
   git2.run(function()
@@ -429,7 +448,8 @@ local function walk(repo, count, order, reverse, all, revspec, ctx)
     end
 
     local decorations = M.decorations_for(repo, ctx)
-    local abbrev = log.abbreviated_size()
+    -- the repository being walked, not whatever the global pointer names
+    local abbrev = abbrev_length(repo.path, repo)
 
     -- Hot loop: raw C iteration, no per-commit wrapper objects/ffi.gc.
     local oid_buf = ffi.new("git_oid[1]")

@@ -212,6 +212,24 @@ describe("status wave: one reference map per wave", function()
     git_in(main, "worktree", "remove", "--force", linked)
   end)
 
+  it("abbreviates each repository by its own setting", function()
+    local seven = repo()
+    commit(seven, "one", "a.txt", "a\n")
+    local twelve = repo()
+    commit(twelve, "one", "a.txt", "a\n")
+    git_in(twelve, "config", "core.abbrev", "12")
+
+    Repo.instance(seven, { autorefresh = false })
+    assert.equal(7, git.log.abbreviated_size())
+    -- the same editor cwd, another repository: not the first one's length
+    Repo.instance(twelve, { autorefresh = false })
+    assert.equal(12, git.log.abbreviated_size())
+    assert.equal(12, #git.log.list({ "--max-count=1" })[1].abbreviated_commit)
+
+    Repo.instance(seven, { autorefresh = false })
+    assert.equal(7, git.log.abbreviated_size())
+  end)
+
   it("describes HEAD identically from the wave's map and on its own", function()
     local dir = repo()
     commit(dir, "old", "a.txt", "a\n")

@@ -570,12 +570,17 @@ function M:refresh(partial, reason)
       if self.buffer then
         self:redraw(cursor, view)
         settled()
-      else
-        -- The wave settled before the window existed (the first wave of an
-        -- open starts first and can finish in-process): complete it once
-        -- open() has created the window. Its render already draws the
-        -- settled state, so no redraw.
+      elseif self._open_pending then
+        -- The wave settled before the window existed: the first wave of an
+        -- open starts first and can finish in-process, before open() gets to
+        -- create the window. Complete it once open() has. Its render
+        -- already draws the settled state, so no redraw.
         self._settle_on_open = settled
+      else
+        -- No window, and none being made: the buffer was closed while the
+        -- wave was in flight. The wave still settled, so say so now, rather
+        -- than carrying the event over to whatever opens next.
+        settled()
       end
     end,
   }

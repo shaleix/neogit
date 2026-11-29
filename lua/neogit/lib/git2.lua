@@ -77,6 +77,11 @@ M.binding = {
     return vendored_require("core.libgit2")
   end,
   git2 = function()
+    -- Load the library first. The wrapper captures libgit2.C while it
+    -- loads: captured before the first C access, that is the lazy
+    -- placeholder, whose __index (an ffi.load per call) then sits in front
+    -- of every C call the wrapper ever makes - measured at twice the time.
+    M.probe()
     return vendored_require("core.git2")
   end,
 }

@@ -317,11 +317,12 @@ function Repo:named_tasks(filter, state, ctx)
     table.insert(tasks, {
       name = name,
       run = function()
-        local start = vim.uv.now()
+        -- vim.uv.now() stands still during a synchronous wave; hrtime does not.
+        local started = vim.uv.hrtime()
 
         fn(state, filter, ctx)
 
-        logger.debug(("[REPO]: Refreshed %s in %d ms"):format(name, vim.uv.now() - start))
+        logger.debug(("[REPO]: Refreshed %s in %d ms"):format(name, (vim.uv.hrtime() - started) / 1e6))
       end,
     })
   end
