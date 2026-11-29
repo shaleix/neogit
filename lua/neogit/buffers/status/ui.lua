@@ -670,12 +670,15 @@ end)
 ---@param state NeogitRepoState
 ---@param config NeogitConfig
 ---@param loading boolean? True while the first refresh wave is still in
----flight (cold open): renders the banner (config-gated) plus a placeholder
----line instead of an empty buffer.
----The first redraw — the refresh completion callback — replaces it.
+---flight (cold open) and nothing is revealed yet: renders the banner
+---(config-gated) plus a placeholder line instead of an empty buffer.
 ---@param width integer? Visible width of the status window, used to center
 ---the title banner.
-function M.Status(state, config, loading, width)
+---@param pending table<string, true>? Sections still being computed under
+---Progressive Reveal (see Repo:pending_sections). A pending Section is not
+---drawn at all - it is not empty, it is not known yet - so in particular a
+---pending file Section suppresses "No changes".
+function M.Status(state, config, loading, width, pending)
   if loading then
     -- Cold open still leads with the banner: it anchors the layout and the
     -- pulse animation targets its highlight groups, so it must exist from
@@ -698,35 +701,49 @@ function M.Status(state, config, loading, width)
   local show_banner = config.status.show_banner ~= false
   local section_icons = (config.icons and config.icons.sections) or {}
 
-  local show_merge = state.merge.head
+  local function revealed(key)
+    return pending == nil or pending[key] == nil
+  end
+
+  local show_merge = revealed("merge")
+    and state.merge.head
     and not config.sections.sequencer.hidden
 
-  local show_rebase = #state.rebase.items > 0
+  local show_rebase = revealed("rebase")
+    and #state.rebase.items > 0
     and not config.sections.rebase.hidden
 
-  local show_cherry_pick = state.sequencer.cherry_pick
+  local show_cherry_pick = revealed("sequencer")
+    and state.sequencer.cherry_pick
     and not config.sections.sequencer.hidden
 
-  local show_revert = state.sequencer.revert
+  local show_revert = revealed("sequencer")
+    and state.sequencer.revert
     and not config.sections.sequencer.hidden
 
-  local show_bisect = #state.bisect.items > 0
+  local show_bisect = revealed("bisect")
+    and #state.bisect.items > 0
     and not config.sections.bisect.hidden
 
-  local show_untracked = #state.untracked.items > 0
+  local show_untracked = revealed("files")
+    and #state.untracked.items > 0
     and not config.sections.untracked.hidden
 
-  local show_unstaged = #state.unstaged.items > 0
+  local show_unstaged = revealed("files")
+    and #state.unstaged.items > 0
     and not config.sections.unstaged.hidden
 
-  local show_staged = #state.staged.items > 0
+  local show_staged = revealed("files")
+    and #state.staged.items > 0
     and not config.sections.staged.hidden
 
   -- Explicit "No changes" placeholder: when the worktree is clean the file
   -- sections above silently vanish, so render a subtle marker in their slot
   -- instead. Skipped when every file section is hidden by config (the user
-  -- wants no file-change information at all).
+  -- wants no file-change information at all), and while the file sections
+  -- are still being computed: clean is a result, not a default.
   local show_no_changes = config.status.show_no_changes ~= false
+    and revealed("files")
     and #state.untracked.items == 0
     and #state.unstaged.items == 0
     and #state.staged.items == 0
@@ -742,13 +759,15 @@ function M.Status(state, config, loading, width)
   -- diffs embedded). The unpulled/unmerged items stay in state (counter
   -- data).
 
-  local show_stashes = #state.stashes.items > 0
+  local show_stashes = revealed("stashes")
+    and #state.stashes.items > 0
     and not config.sections.stashes.hidden
 
   -- Recent commits show whenever there are any: the old rule of hiding
   -- them while outgoing commits existed only avoided duplicating the
   -- "Unmerged into" list, which no longer renders.
-  local show_recent = #state.recent.items > 0
+  local show_recent = revealed("recent")
+    and #state.recent.items > 0
     and not config.sections.recent.hidden
 
   return {

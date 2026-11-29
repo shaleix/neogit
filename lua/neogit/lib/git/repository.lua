@@ -173,8 +173,10 @@ end
 ---@field worktree_git_dir  string Dir to watch for changes in worktree
 ---@field git_dir           string '.git/' directory for repo
 ---@field _refresh_task     NeogitTask|nil  Active refresh task (cancellable).
+---@field _reveal           table|nil  Progressive Reveal of the Cold Open in flight (see Repo:_begin_wave).
 ---@field tmp_state         table
 ---@field refresh_callbacks function[]
+---@field publish_callbacks function[] called as Sections are revealed under Progressive Reveal
 local Repo = {}
 Repo.__index = Repo
 
@@ -250,7 +252,9 @@ function Repo._build(info)
     lib = {},
     state = empty_state(),
     refresh_callbacks = {},
+    publish_callbacks = {},
     _refresh_task = nil,
+    _reveal = nil,
     -- False until the first refresh wave completes: lets the status buffer
     -- render a loading placeholder instead of an empty buffer at cold open
     -- (the first content render is gated on the whole wave, which includes
@@ -306,20 +310,197 @@ end
 ---@param filter table
 ---@param state NeogitRepoState
 ---@param ctx { repo: table? }?
----@return fun()[]
-function Repo:tasks(filter, state, ctx)
+---@return { name: string, run: fun() }[] in no particular order
+function Repo:named_tasks(filter, state, ctx)
   local tasks = {}
   for name, fn in pairs(self.lib) do
-    table.insert(tasks, function()
-      local start = vim.uv.now()
+    table.insert(tasks, {
+      name = name,
+      run = function()
+        local start = vim.uv.now()
 
-      fn(state, filter, ctx)
+        fn(state, filter, ctx)
 
-      logger.debug(("[REPO]: Refreshed %s in %d ms"):format(name, vim.uv.now() - start))
-    end)
+        logger.debug(("[REPO]: Refreshed %s in %d ms"):format(name, vim.uv.now() - start))
+      end,
+    })
   end
 
   return tasks
+end
+
+---@param filter table
+---@param state NeogitRepoState
+---@param ctx { repo: table? }?
+---@return fun()[]
+function Repo:tasks(filter, state, ctx)
+  return vim.tbl_map(function(task)
+    return task.run
+  end, self:named_tasks(filter, state, ctx))
+end
+
+--------------------------------------------------------------------------------
+-- Progressive Reveal (docs/adr/0002)
+--------------------------------------------------------------------------------
+
+-- The page order of the Sections a refresh wave feeds, each with the tasks
+-- that compute it and the state fields that carry it. A Section is revealed
+-- only once every Section above it has settled; tasks that feed nothing on
+-- the page (hooks) take no part.
+local PAGE = {
+  {
+    key = "head",
+    fields = { "head", "upstream", "pushRemote" },
+    tasks = { "update_branch_information", "update_tags" },
+  },
+  { key = "merge", fields = { "merge" }, tasks = { "update_merge_status" } },
+  { key = "rebase", fields = { "rebase" }, tasks = { "update_rebase_status" } },
+  { key = "sequencer", fields = { "sequencer" }, tasks = { "update_sequencer_status" } },
+  { key = "bisect", fields = { "bisect" }, tasks = { "update_bisect_information" } },
+  { key = "files", fields = { "untracked", "unstaged", "staged" }, tasks = { "update_status" } },
+  { key = "recent", fields = { "recent" }, tasks = { "update_recent" } },
+  { key = "stashes", fields = { "stashes" }, tasks = { "update_stashes" } },
+}
+
+-- A Cold Open whose first wave settles within this many ms of the wave's
+-- start gets the single placeholder-to-content render, as before.
+local REVEAL_GATE_MS = 250
+
+local function section_settled(repo, reveal, section)
+  for _, name in ipairs(section.tasks) do
+    if repo.lib[name] and not reveal.settled[name] then
+      return false
+    end
+  end
+  return true
+end
+
+---Start (or continue) the Progressive Reveal of the Cold Open, from the
+---wave identified by `start`. Returns nil on a warm refresh: nothing to
+---reveal, the wave completes as one.
+---
+---The gate opens REVEAL_GATE_MS after the FIRST wave of the Cold Open
+---started, unless the Cold Open settled first. A wave cancelled and
+---restarted meanwhile (a watcher event) keeps the gate where it is.
+---@param start integer wave id (ms timestamp)
+---@return table|nil reveal
+function Repo:_begin_wave(start)
+  if self._refreshed then
+    return nil
+  end
+
+  local reveal = self._reveal
+  if reveal then
+    reveal.wave = start
+    reveal.settled = {}
+    return reveal
+  end
+
+  reveal = { wave = start, settled = {}, published = {}, gate_open = false }
+  self._reveal = reveal
+
+  local delay = math.max(0, REVEAL_GATE_MS - (vim.uv.now() - start))
+  reveal.gate_timer = vim.defer_fn(function()
+    reveal.gate_timer = nil
+    if self._reveal == reveal and not self._refreshed then
+      reveal.gate_open = true
+      self:_publish(reveal)
+    end
+  end, delay)
+
+  return reveal
+end
+
+---Reveal every Section that has become due: walk the page from the top and
+---publish, in order, each Section whose tasks have settled - stopping at the
+---first one still in flight. Publishing copies the Section's fields out of
+---the wave's working state into `state`, a snapshot later tasks cannot leak
+---into; the buffer renders `state`, so what is visible is what is published.
+---@return boolean whether anything was published
+function Repo:_publish(reveal)
+  local working = self:current_state(reveal.wave)
+  local published = false
+
+  for _, section in ipairs(PAGE) do
+    if not reveal.published[section.key] then
+      if not section_settled(self, reveal, section) then
+        break
+      end
+
+      reveal.published[section.key] = true
+      for _, field in ipairs(section.fields) do
+        self.state[field] = vim.deepcopy(working[field])
+      end
+      published = true
+    end
+  end
+
+  if published then
+    for source, fn in pairs(self.publish_callbacks) do
+      local ok, err = pcall(fn)
+      if not ok then
+        logger.warn(("[REPO]: publish callback from %s failed: %s"):format(source, tostring(err)))
+      end
+    end
+  end
+
+  return published
+end
+
+---A task of the wave finished - successfully or not: a failed task counts
+---as settled, so the Sections below it are not held back by it.
+function Repo:_task_settled(reveal, wave, name)
+  if self._reveal ~= reveal or reveal.wave ~= wave then
+    return
+  end
+
+  reveal.settled[name] = true
+  if reveal.gate_open then
+    self:_publish(reveal)
+  end
+end
+
+---The Cold Open settled: the full wave's state replaces the revealed
+---Sections, and the gate timer (if still pending) is dropped.
+function Repo:_end_reveal()
+  local reveal = self._reveal
+  if reveal and reveal.gate_timer then
+    if not reveal.gate_timer:is_closing() then
+      reveal.gate_timer:stop()
+      reveal.gate_timer:close()
+    end
+  end
+
+  self._reveal = nil
+  self.publish_callbacks = {}
+end
+
+---Whether the status buffer has Sections to show while the Cold Open is
+---still in flight (the gate is open and the Head Line is published: nothing
+---shows before it).
+---@return boolean
+function Repo:is_revealing()
+  local reveal = self._reveal
+  return reveal ~= nil and reveal.gate_open and reveal.published.head == true
+end
+
+---The Sections not yet revealed, for the renderer: they are pending, not
+---empty - an empty file section means "No changes", a pending one means
+---nothing yet. nil when nothing is pending.
+---@return table<string, true>?
+function Repo:pending_sections()
+  local reveal = self._reveal
+  if not reveal or not reveal.gate_open then
+    return nil
+  end
+
+  local pending = {}
+  for _, section in ipairs(PAGE) do
+    if not reveal.published[section.key] then
+      pending[section.key] = true
+    end
+  end
+  return pending
 end
 
 function Repo:register_callback(source, fn)
@@ -376,6 +557,9 @@ function Repo:refresh(opts)
   if opts.callback then
     self:register_callback(opts.source, opts.callback)
   end
+  if opts.on_publish then
+    self.publish_callbacks[opts.source] = opts.on_publish
+  end
 
   -- Cancel any in-flight refresh.  This propagates to per-module sub-tasks
   -- which in turn kill the underlying git subprocesses (see Process:stop).
@@ -383,6 +567,10 @@ function Repo:refresh(opts)
     logger.debug("[REPO] (" .. start .. ") Cancelling in-flight refresh")
     self._refresh_task:cancel()
   end
+  -- A wave can complete synchronously, inside run_all and before the
+  -- assignment below: the cancelled wave must not be the one the completion
+  -- callback finds here.
+  self._refresh_task = nil
 
   local filter
   if opts.partial and opts.partial.update_diffs then
@@ -400,21 +588,43 @@ function Repo:refresh(opts)
     ctx = { repo = repo_handle }
   end
 
-  self._refresh_task = a.util.run_all(self:tasks(filter, self:current_state(start), ctx), function()
-    if ctx then
-      ctx.repo = nil
-    end
+  local state = self:current_state(start)
+  local reveal = self:_begin_wave(start)
+  local named = self:named_tasks(filter, state, ctx)
 
-    if self._refresh_task and self._refresh_task:cancelled() then
-      logger.debug("[REPO]: (" .. start .. ") Refresh cancelled before completion")
-      return
+  -- Progressive Reveal of a slow Cold Open: every finished task may let
+  -- Sections through (see Repo:_publish). A cancelled task finished nothing.
+  local on_settled
+  if reveal then
+    on_settled = function(index, cancelled)
+      if not cancelled then
+        self:_task_settled(reveal, start, named[index].name)
+      end
     end
+  end
 
-    logger.debug("[REPO]: (" .. start .. ") Refreshes complete in " .. timestamp() - start .. " ms")
-    self:set_state(start)
-    self._refreshed = true
-    self:run_callbacks(start)
-  end)
+  self._refresh_task = a.util.run_all(
+    vim.tbl_map(function(task)
+      return task.run
+    end, named),
+    function()
+      if ctx then
+        ctx.repo = nil
+      end
+
+      if self._refresh_task and self._refresh_task:cancelled() then
+        logger.debug("[REPO]: (" .. start .. ") Refresh cancelled before completion")
+        return
+      end
+
+      logger.debug("[REPO]: (" .. start .. ") Refreshes complete in " .. timestamp() - start .. " ms")
+      self:_end_reveal()
+      self:set_state(start)
+      self._refreshed = true
+      self:run_callbacks(start)
+    end,
+    on_settled
+  )
 end
 
 ---@return NeogitTask

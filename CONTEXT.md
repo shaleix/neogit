@@ -101,6 +101,33 @@ siblings follow, `└` on the last child's own row. The base column under a
 section header never carries a marker.
 _Avoid_: graph lines (that's Commit Graph), tree connectors
 
+### Section
+
+A titled block of the status buffer that is fed by one part of repository
+state: Untracked files, Unstaged changes, Staged changes, Recent Commits,
+Stashes, or an in-progress Section such as Rebasing or Merging. A Section
+only ever appears whole.
+_Avoid_: block, region, list
+
+### File Section
+
+Any of the three Sections that list paths — Untracked files, Unstaged
+changes, Staged changes — considered together as "the changes".
+_Avoid_: modified files block, file changes section, changes block
+
+### Refresh Wave
+
+One complete refresh of repository state, in which every Section is
+recomputed at once. Starting a new wave replaces the one in flight.
+_Avoid_: refresh cycle, refresh pass
+
+### Settled
+
+The moment every Section of a Refresh Wave has finished computing,
+successfully or not; from then on the buffer shows the wave's result in
+full.
+_Avoid_: ready, loaded, done
+
 ### Repository Discovery
 
 Finding which repository a directory belongs to — its worktree root and
@@ -125,3 +152,18 @@ final colors — it keeps pulsing while Sections are still arriving under
 Progressive Reveal. Never plays when the window opens onto already-settled
 content, never on later opens, and never shows without the banner.
 _Avoid_: loading banner (that's the in-buffer operation indicator), spinner
+
+### Progressive Reveal
+
+How a slow Cold Open behaves: Sections appear one at a time in their fixed
+page order, each as soon as it is ready, instead of all together at
+Settled. Content only ever grows at the bottom of the page.
+_Avoid_: progressive fill, incremental loading, streaming
+
+### Open Anchor
+
+Where the cursor is placed when the status buffer opens: on the title row
+of the first File Section, or of the first Section when there is no File
+Section. It is re-applied as Sections arrive under Progressive Reveal,
+until the user moves the cursor.
+_Avoid_: initial cursor position, cursor home

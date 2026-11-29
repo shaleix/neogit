@@ -302,6 +302,20 @@ function Ui:first_section()
   return self.item_index[1]
 end
 
+---First rendered section whose name is in `names`, in page order. Empty
+---sections carry no .first and render nothing, so they are skipped.
+---@param names string[]
+---@return Section|nil
+function Ui:first_section_of(names)
+  for _, section in ipairs(self.item_index) do
+    if section.first ~= nil and section.name ~= nil and vim.tbl_contains(names, section.name) then
+      return section
+    end
+  end
+
+  return nil
+end
+
 ---N-th visible section (1-based), following the UI item order.
 ---`item_index` holds the sections; empty ones carry no .first/.last (they
 ---render nothing), so skip entries without a rendered title line.

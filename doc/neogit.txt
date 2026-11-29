@@ -93,7 +93,9 @@ the status buffer starts no git process either: the repository is
 discovered in-process. One is started when a `GIT_DIR` / `GIT_WORK_TREE` /
 `GIT_CONFIG_*`-style environment variable is set (discovery then asks git,
 the only thing that agrees with that environment), and
-`graph_style = "ascii"` starts one for the commit graph.
+`graph_style = "ascii"` starts one for the commit graph. When a cold open
+does have to wait longer than a moment, the page fills in from the top as
+each part is ready.
 
 ==============================================================================
 STATUS BUFFER HEAD LINE        *neogit_head_line* *neogit_repository_details_buffer*

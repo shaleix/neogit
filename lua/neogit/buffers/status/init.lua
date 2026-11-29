@@ -32,6 +32,34 @@ local instances = {}
 local submodule_info_per_root = {}
 local NIL_SENTINEL = {} -- distinguishes "computed nil" from "not computed yet" in the lazy table
 
+-- The File Sections, in page order: the Open Anchor prefers the title row
+-- of the first one that is on screen.
+local FILE_SECTIONS = { "untracked", "unstaged", "staged" }
+
+---What the status buffer shows of its repository: the loading placeholder
+---until the Cold Open has something to show, then the Sections revealed so
+---far (Progressive Reveal), with the pending ones left out.
+---@param instance StatusBuffer
+---@param width integer?
+local function status_ui(instance, width)
+  local repo = Repo.instance(instance.cwd)
+  local loading = not repo._refreshed and not repo:is_revealing()
+  return ui.Status(
+    repo.state,
+    instance.config,
+    loading,
+    width,
+    not loading and repo:pending_sections() or nil
+  )
+end
+
+---The Open Anchor's target: the first File Section's title row, else the
+---first Section's. Empty sections render nothing and are skipped.
+---@param ui_table Ui
+local function anchor_target(ui_table)
+  return ui_table:first_section_of(FILE_SECTIONS) or ui_table:section_at_index(1)
+end
+
 local function unlazy(value)
   if value == NIL_SENTINEL then
     return nil
@@ -349,11 +377,12 @@ function M:open(kind)
     render = function(buffer)
       -- Cold open: the first refresh wave (which fetches status, HEAD commit
       -- info, recent commits, ...) starts before the window. It has usually
-      -- settled by now and the content renders directly; while a section is
-      -- still in flight (a git process), the loading placeholder renders and
-      -- the refresh completion callback's redraw replaces it. Warm re-opens
-      -- of an already refreshed repo render the existing state directly.
-      local repo = Repo.instance(self.cwd)
+      -- settled by now and the content renders directly. While a section is
+      -- still in flight (a git process) the loading placeholder renders, or
+      -- - once the Progressive Reveal gate opens - the sections that have
+      -- settled so far; the refresh completion callback's redraw finishes
+      -- the picture. Warm re-opens of an already refreshed repo render the
+      -- existing state directly.
       -- Same width the real render (redraw) uses, so the banner does not
       -- jump sideways when the loading placeholder is replaced. The buffer
       -- arrives as an argument here: self.buffer is not assigned until
@@ -362,7 +391,7 @@ function M:open(kind)
       if buffer.win_handle and vim.api.nvim_win_is_valid(buffer.win_handle) then
         width = vim.api.nvim_win_get_width(buffer.win_handle)
       end
-      return ui.Status(repo.state, self.config, not repo._refreshed, width)
+      return status_ui(self, width)
     end,
     ---@param buffer Buffer
     ---@param _win any
@@ -374,7 +403,7 @@ function M:open(kind)
       -- Best-effort immediate anchor (when state is already rendered). The
       -- authoritative anchor lands in redraw after the first refresh: at open
       -- time the repo may not be refreshed yet.
-      local target = buffer.ui:first_section()
+      local target = anchor_target(buffer.ui)
       if target then
         buffer:move_cursor(target.first)
       end
@@ -410,10 +439,12 @@ function M:open(kind)
   -- A first wave that settled before the window existed (an all-in-process
   -- wave does, see open_status_buffer) completes now that there is a
   -- window: StatusRefreshed never fires ahead of the window it describes.
-  -- The render above already drew the settled state, so no redraw.
+  -- The render above already drew the settled state, so no redraw - and the
+  -- anchor `after` placed is the authoritative one.
   if self._settle_on_open then
     local settle = self._settle_on_open
     self._settle_on_open = nil
+    self._anchor_pending = false
     settle()
   end
 
@@ -521,6 +552,11 @@ function M:refresh(partial, reason)
   Repo.instance(self.cwd):dispatch_refresh {
     source = "status",
     partial = partial,
+    -- Progressive Reveal: a Section published while the Cold Open is still
+    -- in flight goes on screen right away.
+    on_publish = function()
+      self:redraw()
+    end,
     callback = function()
       -- A refresh wave landed: stop the banner pulse and jump its groups
       -- back to their exact definitions.
@@ -565,11 +601,11 @@ function M:redraw(cursor, view, fold_state)
     width = vim.api.nvim_win_get_width(self.buffer.win_handle)
   end
 
-  local repo = Repo.instance(self.cwd)
   -- The loading flag follows the repo exactly like the cold-open render: a
-  -- redraw racing the first refresh keeps the placeholder instead of
-  -- flashing an empty sections UI.
-  self.buffer.ui:render(unpack(ui.Status(repo.state, self.config, not repo._refreshed, width)))
+  -- redraw racing the first refresh keeps the placeholder until the
+  -- Progressive Reveal has something to show, instead of flashing an empty
+  -- sections UI.
+  self.buffer.ui:render(unpack(status_ui(self, width)))
 
   if fold_state then
     logger.debug("[STATUS] Restoring explicit fold state")
@@ -596,11 +632,17 @@ function M:redraw(cursor, view, fold_state)
   self._programmatic = false
   assert(ok, err)
 
-  -- Open anchor: lands here once real state is rendered (at open time the
-  -- repo may not be refreshed yet). Cancelled by any user cursor movement.
+  -- Open anchor: the first File Section's title row, else the first
+  -- Section's. It lands here once real state is rendered (at open time the
+  -- repo may not be refreshed yet) and, under Progressive Reveal, again as
+  -- Sections arrive - so it stays pending until Settled. Cancelled by any
+  -- user cursor movement; untouched while there is no Section.
   if self._anchor_pending then
-    self._anchor_pending = false
-    local target = self.buffer.ui:first_section()
+    if Repo.instance(self.cwd)._refreshed then
+      self._anchor_pending = false
+    end
+
+    local target = anchor_target(self.buffer.ui)
     if target then
       logger.debug("[STATUS] Anchoring cursor on first section")
       self._programmatic = true

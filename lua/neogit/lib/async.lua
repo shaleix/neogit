@@ -311,8 +311,10 @@ M.util.scheduler = M.wrap(vim.schedule, 1)
 --- finished.  Returns a Task; cancelling it cancels every in-flight child.
 ---@param fns function[]
 ---@param callback function|nil
+---@param on_settled? fun(index: integer, cancelled: boolean, ok: boolean) called as each fn
+---finishes (its index in `fns`, failed or cancelled included), before `callback`
 ---@return NeogitTask
-function M.util.run_all(fns, callback)
+function M.util.run_all(fns, callback, on_settled)
   local task = task_new()
   local n = #fns
 
@@ -353,9 +355,12 @@ function M.util.run_all(fns, callback)
     end
   end
 
-  for _, fn in ipairs(fns) do
+  for i, fn in ipairs(fns) do
     local sub = M.run(fn)
-    sub:on_complete(function()
+    sub:on_complete(function(cancelled, ok)
+      if on_settled then
+        on_settled(i, cancelled == true, ok == true)
+      end
       on_one()
     end)
     table.insert(sub_tasks, sub)
