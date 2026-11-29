@@ -399,11 +399,12 @@ describe("Branch Popup", function()
 
     describe("Configure", function()
       it("Launches the configuration popup", function()
-        -- popup -> popup transition: give the branch popup layout time to
-        -- settle, mirroring the inter-key latency ruby's RPC round-trips add
-        -- (otherwise the config popup anchors to a half-built layout).
-        vim.wait(300)
-        nvim:keys("C<cr>")
+        -- popup -> picker -> popup: `C` opens the branch picker and <cr>
+        -- configures the branch under the cursor. keys() only paces input,
+        -- so wait for the picker or <cr> lands on whatever is focused.
+        nvim:keys("C")
+        assert.truthy(nvim:wait_for_finder(), "branch picker did not open")
+        nvim:keys("<cr>")
         local expected = {
           row(" Configure branch", 63),
           row(" d branch.master.description unset", 46),

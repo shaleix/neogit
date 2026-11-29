@@ -12,6 +12,10 @@
 --     `row - 1` in buffer coordinates (the ruby `each_with_index`
 --     0-based quirk), and spec expectations that read `nvim.screen[n]`
 --     in rspec must use row `n + 1` here.
+--   - A child that stops answering (its main thread blocked inside some
+--     synchronous call) must not hang the suite: every request goes
+--     through ChildNvim:request(), guarded by a watchdog in another
+--     process (see below for why it has to be another process).
 local util = require("tests.util.util")
 
 local ChildNvim = {}
@@ -20,6 +24,25 @@ ChildNvim.__index = ChildNvim
 local function child_command()
   return { "nvim", "--embed", "--clean", "--headless" }
 end
+
+-- The watchdog. A parent blocked in rpcrequest runs no timers and no
+-- callbacks (measured on nvim 0.12: a vim.defer_fn due in 300ms did not
+-- fire during a 19s wait), so nothing in this process can cut a stuck
+-- request short. A separate process can: it kills the child unless it is
+-- re-armed through stdin at least every `watchdog_timeout_s` seconds,
+-- which a timer here does for as long as this event loop runs. The loop
+-- does not run while blocked in a request, so a request that takes longer
+-- than the deadline is cut off too - and with the child gone the pending
+-- request fails at once ("channel closed by the peer") instead of hanging.
+-- `quit` on stdin disarms it; stdin closing without it (this process died)
+-- kills the child.
+ChildNvim.watchdog_timeout_s = 30
+local WATCHDOG_SCRIPT = [[
+while IFS= read -r -t %d line; do
+  [ "$line" = "quit" ] && exit 0
+done
+kill -KILL "$1" 2>/dev/null
+]]
 
 local function runtime_dependency_dirs()
   local deps = {}
@@ -39,7 +62,64 @@ local function runtime_dependency_dirs()
 end
 
 function ChildNvim.new()
-  return setmetatable({ chan = nil, debug = os.getenv("NEOGIT_E2E_PRINT") ~= nil }, ChildNvim)
+  return setmetatable({
+    chan = nil,
+    debug = os.getenv("NEOGIT_E2E_PRINT") ~= nil,
+    watchdog = nil,
+    watchdog_timer = nil,
+    -- set once a request ran into the watchdog deadline
+    stopped_by_watchdog = false,
+    -- per-instance override of ChildNvim.watchdog_timeout_s
+    watchdog_timeout_s = nil,
+  }, ChildNvim)
+end
+
+---Start the watchdog for the child on `self.chan` and the timer that keeps
+---re-arming it.
+function ChildNvim:_start_watchdog()
+  local timeout = self.watchdog_timeout_s or ChildNvim.watchdog_timeout_s
+  local pid = vim.fn.jobpid(self.chan)
+  if not pid or pid <= 0 then
+    return
+  end
+
+  local job = vim.fn.jobstart(
+    { "bash", "-c", WATCHDOG_SCRIPT:format(timeout), "neogit-test-watchdog", tostring(pid) },
+    { stdin = "pipe" }
+  )
+  if not job or job <= 0 then
+    return
+  end
+  self.watchdog = job
+
+  local timer = assert(vim.uv.new_timer())
+  self.watchdog_timer = timer
+  timer:start(
+    0,
+    math.floor(timeout * 1000 / 3),
+    vim.schedule_wrap(function()
+      if self.watchdog then
+        pcall(vim.api.nvim_chan_send, self.watchdog, "\n")
+      end
+    end)
+  )
+end
+
+---Disarm the watchdog: it must not outlive the child it was guarding (the
+---pid could be reused).
+function ChildNvim:_stop_watchdog()
+  if self.watchdog_timer then
+    self.watchdog_timer:stop()
+    self.watchdog_timer:close()
+    self.watchdog_timer = nil
+  end
+
+  local job = self.watchdog
+  self.watchdog = nil
+  if job then
+    pcall(vim.api.nvim_chan_send, job, "quit\n")
+    pcall(vim.fn.chanclose, job, "stdin")
+  end
 end
 
 ---Spawn the child, wire runtimepath + neogit, and open the status buffer.
@@ -51,6 +131,7 @@ function ChildNvim:setup(workdir, config, before_open)
 
   self.chan = vim.fn.jobstart(child_command(), { rpc = true, cwd = workdir })
   assert(self.chan and self.chan > 0, "failed to spawn child nvim")
+  self:_start_watchdog()
 
   for _, dep in ipairs(runtime_dependency_dirs()) do
     self:lua(("vim.opt.runtimepath:prepend('%s')"):format(dep))
@@ -77,19 +158,54 @@ function ChildNvim:setup(workdir, config, before_open)
   return self
 end
 
+---Close the child. Nothing here waits on an answer: after a failed test the
+---child may be exactly the kind that no longer answers, and the teardown of
+---a failed test must not be what hangs the suite. `qa!` is notified, the
+---child gets two seconds to leave on its own, then it is stopped.
 function ChildNvim:teardown()
   if self.chan then
-    pcall(vim.fn.rpcrequest, self.chan, "nvim_command", "qa!")
-    vim.fn.jobwait({ self.chan }, 2000)
-    pcall(vim.fn.jobstop, self.chan)
+    self:_stop_watchdog()
+
+    pcall(vim.rpcnotify, self.chan, "nvim_command", "qa!")
+    if vim.fn.jobwait({ self.chan }, 2000)[1] == -1 then
+      pcall(vim.fn.jobstop, self.chan)
+      vim.fn.jobwait({ self.chan }, 5000)
+    end
     self.chan = nil
   end
 end
 
 -- rpc wrappers ---------------------------------------------------------------
 
+---A request to the child that cannot hang the suite. Fails when the child
+---stops answering: the watchdog kills it after the deadline, which fails the
+---pending request with "channel closed"; the message says which it was.
+---@param method string nvim API method
+---@param args table
+---@return any
+---@return ... the API call's results
+function ChildNvim:request(method, args)
+  local started = vim.uv.hrtime()
+  local ok, result = pcall(vim.fn.rpcrequest, self.chan, method, unpack(args))
+
+  if not ok then
+    local waited = (vim.uv.hrtime() - started) / 1e9
+    local timeout = self.watchdog_timeout_s or ChildNvim.watchdog_timeout_s
+    local why
+    if self.stopped_by_watchdog or waited >= timeout * 0.9 then
+      self.stopped_by_watchdog = true
+      why = ("it stopped answering for %ss and the harness watchdog stopped it"):format(timeout)
+    else
+      why = "its channel closed"
+    end
+    error(("child nvim: %s while handling %s (%s)"):format(why, method, tostring(result)), 3)
+  end
+
+  return result
+end
+
 function ChildNvim:exec_lua(code, arg)
-  return vim.fn.rpcrequest(self.chan, "nvim_exec_lua", code, { arg or {} })
+  return self:request("nvim_exec_lua", { code, { arg or {} } })
 end
 
 function ChildNvim:lua(code)
@@ -97,15 +213,15 @@ function ChildNvim:lua(code)
 end
 
 function ChildNvim:fn(function_name, args)
-  return vim.fn.rpcrequest(self.chan, "nvim_call_function", function_name, args or {})
+  return self:request("nvim_call_function", { function_name, args or {} })
 end
 
 function ChildNvim:eval(expr)
-  return vim.fn.rpcrequest(self.chan, "nvim_eval", expr)
+  return self:request("nvim_eval", { expr })
 end
 
 function ChildNvim:cmd(command)
-  local output = vim.fn.rpcrequest(self.chan, "nvim_command_output", command)
+  local output = self:request("nvim_command_output", { command })
   return vim.split(output, "\n", { plain = true })
 end
 
@@ -256,10 +372,10 @@ function ChildNvim:keys(keys)
       end
     end
 
-    local ok, consumed = pcall(vim.fn.rpcrequest, self.chan, "nvim_input", key)
+    local ok, consumed = pcall(self.request, self, "nvim_input", { key })
     if not ok or consumed == nil then
       self:assert_alive()
-      error("failed to write key to neovim: " .. key)
+      error(ok and ("failed to write key to neovim: " .. key) or consumed, 0)
     end
 
     if self.debug then

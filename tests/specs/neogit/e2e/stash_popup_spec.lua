@@ -310,6 +310,7 @@ describe("Stash Popup", function()
 
     it("restores stashed changes and removes the stash entry", function()
       nvim:keys("p")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select first stash
       e2e.await(function()
         assert.equals("modified by stash", e2e.read_file(workdir, "testfile"))
@@ -327,6 +328,7 @@ describe("Stash Popup", function()
 
     it("restores stashed changes without removing the stash entry", function()
       nvim:keys("a")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select first stash
       e2e.await(function()
         assert.equals("applied content", e2e.read_file(workdir, "testfile"))
@@ -344,6 +346,7 @@ describe("Stash Popup", function()
 
     it("removes the stash entry", function()
       nvim:keys("d")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select first stash
       e2e.await(function()
         assert.equals("", stash_list())
@@ -361,6 +364,7 @@ describe("Stash Popup", function()
     it("updates the stash message", function()
       nvim:input("my-renamed-stash")
       nvim:keys("m")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select first stash
 
       -- rename settles asynchronously (drop + store): poll for the new name
@@ -372,6 +376,7 @@ describe("Stash Popup", function()
     it("does not drop the stash when renaming", function()
       nvim:input("renamed-stash")
       nvim:keys("m")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select first stash
 
       e2e.await(function()
@@ -383,6 +388,7 @@ describe("Stash Popup", function()
     it("preserves the stash content after renaming", function()
       nvim:input("content-check")
       nvim:keys("m")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select first stash
 
       e2e.await(function()
@@ -413,6 +419,7 @@ describe("Stash Popup", function()
       -- the new name - silently losing "second-stash-content".
       nvim:input("second-stash-renamed")
       nvim:keys("m")
+      assert.truthy(nvim:wait_for_finder(), "stash picker did not open")
       nvim:keys("<cr>") -- select stash@{0}
 
       -- rename settles asynchronously (drop + store): poll for the new name
