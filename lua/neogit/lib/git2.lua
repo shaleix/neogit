@@ -109,6 +109,12 @@ local function ensure_extra_cdefs()
     int git_object_short_id(git_buf *out, const git_object *obj);
 
     const char *git_repository_commondir(const git_repository *repo);
+
+    int git_reference_iterator_new(git_reference_iterator **out, git_repository *repo);
+    int git_reference_next(git_reference **out, git_reference_iterator *iter);
+
+    int git_object_lookup(git_object **object_out, git_repository *repo, const git_oid *id, int type);
+    int git_object_peel(git_object **peeled, const git_object *object, int type);
   ]])
 
   extra_cdefs_done = true

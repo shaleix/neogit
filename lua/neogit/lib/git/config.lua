@@ -84,10 +84,16 @@ end
 local config_cache = {}
 local cache_key = nil
 
+---The cache belongs to one repository's config file: identified by that
+---file's path and rebuilt when it changes. Nanosecond mtime, not seconds:
+---with seconds, two repositories whose config files were written in the
+---same second (or a write in the second the cache was built) read each
+---other's values.
 local function make_cache_key()
-  local stat = vim.uv.fs_stat(git.repo:git_path("config"):absolute())
+  local path = git.repo:git_path("config"):absolute()
+  local stat = vim.uv.fs_stat(path)
   if stat then
-    return stat.mtime.sec
+    return ("%s:%d.%d:%d"):format(path, stat.mtime.sec, stat.mtime.nsec, stat.size)
   end
 end
 

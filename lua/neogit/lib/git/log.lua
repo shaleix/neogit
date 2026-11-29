@@ -412,13 +412,14 @@ end
 ---implementation served the record listing.
 ---@param args string[] git log arguments (--max-count, optional order flag)
 ---@param hidden boolean
+---@param ctx table? per-refresh context (see M.list)
 ---@return table[] commit items interleaved with Connector Row entries
-local function recent_commits(args, hidden)
+local function recent_commits(args, hidden, ctx)
   -- `git log --graph` implies --topo-order: the record listing must use the
   -- same ordering or the rows won't line up with the graph output.
   args = determine_order(vim.list_extend({}, args), true)
 
-  local commits = M.list(args, nil, {}, hidden)
+  local commits = M.list(args, nil, {}, hidden, nil, ctx)
   if vim.tbl_isempty(commits) then
     return {}
   end
@@ -480,13 +481,16 @@ end)
 ---@param files string[]?
 ---@param hidden? boolean
 ---@param graph_color? boolean
+---@param ctx table? per-refresh context: inside a refresh wave the in-process
+---listing shares the wave's repository handle and decoration map with its other
+---listings (libgit2/log.lua); nil keeps the standalone behavior.
 ---@return CommitLogEntry[]
-function M.list(options, graph, files, hidden, graph_color)
+function M.list(options, graph, files, hidden, graph_color, ctx)
   options = options or {}
   files = files or {}
 
   if lg2_log.supports(options, files) then
-    local records = lg2_log.list(options, graph, files, graph_color)
+    local records = lg2_log.list(options, graph, files, graph_color, ctx)
     if records then
       return records
     end
@@ -533,7 +537,11 @@ function M.merges_between(range)
 end
 
 function M.register(meta)
-  meta.update_recent = function(repo_state)
+  ---@param repo_state NeogitRepoState
+  ---@param _ table?
+  ---@param ctx { repo: table? }? per-refresh context: passed to the listing so the
+  ---wave builds one decoration map for all seven of its listings
+  meta.update_recent = function(repo_state, _, ctx)
     repo_state.recent = { items = {} }
 
     local count = config.values.status.recent_commit_count
@@ -547,7 +555,7 @@ function M.register(meta)
 
       -- Recent Commits always render the Commit Graph (Connector Rows
       -- included), dispatched by graph_style like the Log view.
-      repo_state.recent.items = recent_commits(args, true)
+      repo_state.recent.items = recent_commits(args, true, ctx)
     end
   end
 end

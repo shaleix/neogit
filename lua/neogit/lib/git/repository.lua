@@ -309,7 +309,7 @@ end
 ---task left it (the libgit2 tasks raise before touching state).
 ---@param filter table
 ---@param state NeogitRepoState
----@param ctx { repo: table? }?
+---@param ctx { repo: table?, decorations?: table }? the cycle's repository handle and, once a task needs it, its decoration map
 ---@return { name: string, run: fun() }[] in no particular order
 function Repo:named_tasks(filter, state, ctx)
   local tasks = {}

@@ -356,7 +356,9 @@ end
 local INITIAL_COMMIT = "(initial)"
 
 ---@param state NeogitRepoState
-local function update_branch_information(state)
+---@param ctx { repo: table? }? per-refresh context: passed to the log listings so the
+---wave builds one decoration map instead of six (libgit2/log.lua)
+local function update_branch_information(state, _, ctx)
   local status = M.status()
 
   state.upstream.ref = nil
@@ -387,7 +389,7 @@ local function update_branch_information(state)
       state.upstream.branch = branch
       state.upstream.ref = status.upstream
 
-      local commit = git.log.list({ status.upstream, "--max-count=1" }, nil, {}, true)[1]
+      local commit = git.log.list({ status.upstream, "--max-count=1" }, nil, {}, true, nil, ctx)[1]
       if commit then
         state.upstream.oid = commit.oid
         state.upstream.commit_message = commit.subject
@@ -402,7 +404,7 @@ local function update_branch_information(state)
       state.pushRemote.remote = remote
       state.pushRemote.branch = branch
 
-      local commit = git.log.list({ pushRemote, "--max-count=1" }, nil, {}, true)[1]
+      local commit = git.log.list({ pushRemote, "--max-count=1" }, nil, {}, true, nil, ctx)[1]
       if commit then
         state.pushRemote.oid = commit.oid
         state.pushRemote.commit_message = commit.subject
@@ -422,19 +424,28 @@ local function update_branch_information(state)
   if not status.detached then
     if status.upstream then
       state.upstream.unpulled.items =
-        util.filter_map(git.log.list({ "..@{upstream}" }, nil, {}, true), git.log.present_commit)
+        util.filter_map(git.log.list({ "..@{upstream}" }, nil, {}, true, nil, ctx), git.log.present_commit)
       state.upstream.unmerged.items =
-        util.filter_map(git.log.list({ "@{upstream}.." }, nil, {}, true), git.log.present_commit)
+        util.filter_map(git.log.list({ "@{upstream}.." }, nil, {}, true, nil, ctx), git.log.present_commit)
     end
 
     local pushRemote = M.pushRemote_ref()
     if pushRemote then
-      state.pushRemote.unpulled.items = util.filter_map(
-        git.log.list({ string.format("..%s", pushRemote) }, nil, {}, true),
-        git.log.present_commit
-      )
-      state.pushRemote.unmerged.items =
-        util.filter_map(git.log.list({ pushRemote .. ".." }, nil, {}, true), git.log.present_commit)
+      if state.upstream.oid ~= nil and state.upstream.oid == state.pushRemote.oid then
+        -- Both refs name the same commit: both ranges hide the same history,
+        -- so the lists are the same. The two refs stay two on the page.
+        state.pushRemote.unpulled.items = vim.list_extend({}, state.upstream.unpulled.items)
+        state.pushRemote.unmerged.items = vim.list_extend({}, state.upstream.unmerged.items)
+      else
+        state.pushRemote.unpulled.items = util.filter_map(
+          git.log.list({ string.format("..%s", pushRemote) }, nil, {}, true, nil, ctx),
+          git.log.present_commit
+        )
+        state.pushRemote.unmerged.items = util.filter_map(
+          git.log.list({ pushRemote .. ".." }, nil, {}, true, nil, ctx),
+          git.log.present_commit
+        )
+      end
     end
   end
 end

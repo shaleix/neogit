@@ -75,12 +75,12 @@ function M.message(tagname)
 end
 
 function M.register(meta)
-  meta.update_tags = function(state)
+  meta.update_tags = function(state, _, ctx)
     -- No name = no tag is reachable from HEAD (or the repository could not
     -- be opened): nothing to describe.
     state.head.tag = { name = nil, distance = nil, oid = nil }
 
-    local name, distance, oid = lg2_tag.describe()
+    local name, distance, oid = lg2_tag.describe(ctx)
     if name and distance then
       state.head.tag = { name = name, distance = distance, oid = oid }
     end

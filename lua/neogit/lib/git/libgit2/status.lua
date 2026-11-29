@@ -15,6 +15,9 @@ local config = require("neogit.config")
 
 local M = {}
 
+-- Test hook: how many of each numstat diff were computed (see numstat_maps).
+M.stats = { tree_to_index = 0, index_to_workdir = 0 }
+
 local function worktree_root()
   return require("neogit.lib.git").repo.worktree_root
 end
@@ -57,36 +60,49 @@ end
 ---key the same new path (with 0/0 counts for pure renames) as the CLI's
 ---numstat output. An unborn HEAD (no HEAD^{tree}) diffs against the empty
 ---tree, which is what `git diff --cached` does too.
+---
+---`wanted` selects the sides to compute. The counts only ever attach to
+---items, so a side with no items never uses its diff - and on a clean tree
+---(untracked files included) that is both sides. The index <-> workdir diff
+---is the expensive one: it stats every tracked file and hashes whatever
+---differs from the index.
 ---@param repo table git2 repository wrapper
 ---@param lg2 table vendored libgit2 binding module
+---@param wanted { staged: boolean, unstaged: boolean }
 ---@return table unstaged map
 ---@return table staged map
-local function numstat_maps(repo, lg2)
-  local head_tree = ffi.new("git_object*[1]")
-  local have_head = lg2.C.git_revparse_single(head_tree, repo.repo, "HEAD^{tree}") == 0
-
+local function numstat_maps(repo, lg2, wanted)
   local opts = ffi.new("git_diff_options[1]", lg2.GIT_DIFF_OPTIONS_INIT)
   local find = ffi.new("git_diff_find_options[1]", lg2.GIT_DIFF_FIND_OPTIONS_INIT)
   find[0].flags = lg2.GIT_DIFF_FIND.FIND_RENAMES
 
   local staged_counts, unstaged_counts = {}, {}
-
   local diff = ffi.new("git_diff*[1]")
-  local head_tree_ptr = have_head and ffi.cast("git_tree*", head_tree[0]) or nil
-  if lg2.C.git_diff_tree_to_index(diff, repo.repo, head_tree_ptr, nil, opts) == 0 then
-    lg2.C.git_diff_find_similar(diff[0], find)
-    staged_counts = diff_numstat(lg2, diff[0])
-    lg2.C.git_diff_free(diff[0])
+
+  if wanted.staged then
+    local head_tree = ffi.new("git_object*[1]")
+    local have_head = lg2.C.git_revparse_single(head_tree, repo.repo, "HEAD^{tree}") == 0
+    local head_tree_ptr = have_head and ffi.cast("git_tree*", head_tree[0]) or nil
+
+    M.stats.tree_to_index = M.stats.tree_to_index + 1
+    if lg2.C.git_diff_tree_to_index(diff, repo.repo, head_tree_ptr, nil, opts) == 0 then
+      lg2.C.git_diff_find_similar(diff[0], find)
+      staged_counts = diff_numstat(lg2, diff[0])
+      lg2.C.git_diff_free(diff[0])
+    end
+
+    if have_head then
+      lg2.C.git_object_free(head_tree[0])
+    end
   end
 
-  if lg2.C.git_diff_index_to_workdir(diff, repo.repo, nil, opts) == 0 then
-    lg2.C.git_diff_find_similar(diff[0], find)
-    unstaged_counts = diff_numstat(lg2, diff[0])
-    lg2.C.git_diff_free(diff[0])
-  end
-
-  if have_head then
-    lg2.C.git_object_free(head_tree[0])
+  if wanted.unstaged then
+    M.stats.index_to_workdir = M.stats.index_to_workdir + 1
+    if lg2.C.git_diff_index_to_workdir(diff, repo.repo, nil, opts) == 0 then
+      lg2.C.git_diff_find_similar(diff[0], find)
+      unstaged_counts = diff_numstat(lg2, diff[0])
+      lg2.C.git_diff_free(diff[0])
+    end
   end
 
   return unstaged_counts, staged_counts
@@ -373,15 +389,19 @@ function M.update_status(state, filter, ctx)
     -- Per-file +N/-M counts in-process: build the same two diffs
     -- (HEAD-tree <-> index, index <-> workdir), run rename detection to
     -- match the status deltas, then take whole-patch line stats. Binary
-    -- deltas are skipped (numstat prints "-" for them). Failure is
+    -- deltas are skipped (numstat prints "-" for them). Only a side with
+    -- items has its diff built: nothing attaches to the other. Failure is
     -- tolerated: item.stats then stays unset.
     if config.values.status.file_line_counts then
-      local ok, unstaged_counts, staged_counts = pcall(numstat_maps, repo, lg2)
-      if ok then
-        numstat.unstaged = unstaged_counts
-        numstat.staged = staged_counts
-      else
-        logger.debug(("[LG2:STATUS]: in-process line counts failed: %s"):format(tostring(unstaged_counts)))
+      local wanted = { staged = #state.staged.items > 0, unstaged = #state.unstaged.items > 0 }
+      if wanted.staged or wanted.unstaged then
+        local ok, unstaged_counts, staged_counts = pcall(numstat_maps, repo, lg2, wanted)
+        if ok then
+          numstat.unstaged = unstaged_counts
+          numstat.staged = staged_counts
+        else
+          logger.debug(("[LG2:STATUS]: in-process line counts failed: %s"):format(tostring(unstaged_counts)))
+        end
       end
     end
   end)

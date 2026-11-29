@@ -4,9 +4,13 @@
 local config = require("neogit.config")
 local state = require("neogit.lib.state")
 local git2 = require("neogit.lib.git2")
+local logger = require("neogit.logger")
 local ffi = require("ffi")
 
 local M = {}
+
+-- Test hook: how many decoration maps were built (see decorations_for).
+M.stats = { decoration_builds = 0 }
 
 local function worktree_root()
   return require("neogit.lib.git").repo.worktree_root
@@ -85,33 +89,89 @@ local function relative_date(unix_time)
   end
 end
 M.relative_date = relative_date
+
+---Build a map of commit-oid -> %D-style decoration parts ("HEAD -> x",
+---"origin/x", "tag: v1", plain branch names), matching what branch_info
+---parses out of `git log --format=%D`.
+---
+---One sequential pass over the references gives every name and its direct
+---target; the pass itself costs a few ms for thousands of refs. Looking
+---each name up instead costs a search in packed-refs and a reference object
+---per ref, which measured 25x more. Nothing is resolved while the iterator
+---is open: resolving a symbolic reference looks other references up, which
+---must not re-enter the reference database under a live iterator.
+---@param repo table git2.Repository wrapper
+---@return table<string, string[]>
 local function decoration_map(repo)
+  M.stats.decoration_builds = M.stats.decoration_builds + 1
+  local lg2 = git2.binding.libgit2()
+  local C = lg2.C
   local map = {}
-  local names = {}
 
-  -- Collect first, resolve after: calling git_reference_lookup/peel inside
-  -- the foreach callback re-enters libgit2 while the iterator is alive,
-  -- which can deadlock or misbehave on some builds.
-  git2.each_ref_name(repo, function(full)
-    names[#names + 1] = full
-    return true
-  end)
+  local names, targets, symbolic = {}, {}, {}
+  do
+    local iter = ffi.new("git_reference_iterator*[1]")
+    local err = C.git_reference_iterator_new(iter, repo.repo)
+    if err ~= 0 then
+      logger.debug(("[LG2:LOG]: cannot iterate references: %s"):format(git2.git_result(err, "").message))
+    else
+      local ref = ffi.new("git_reference*[1]")
+      while C.git_reference_next(ref, iter[0]) == 0 do
+        local oid = C.git_reference_target(ref[0])
+        names[#names + 1] = ffi.string(C.git_reference_name(ref[0]))
+        if oid ~= nil then
+          targets[#names] = ffi.new("git_oid", oid[0])
+        else
+          symbolic[#names] = true
+        end
+        C.git_reference_free(ref[0])
+      end
+      C.git_reference_iterator_free(iter[0])
+    end
+  end
 
-  for _, full in ipairs(names) do
+  local object = ffi.new("git_object*[1]")
+  local peeled = ffi.new("git_object*[1]")
+  local reference = ffi.new("git_reference*[1]")
+
+  for i, full in ipairs(names) do
     local entry
     if full:match("^refs/heads/") or full:match("^refs/remotes/") then
       entry = full:gsub("^refs/[^/]*/", "")
     elseif full:match("^refs/tags/") then
       entry = "tag: " .. full:sub(#"refs/tags/" + 1)
     end
+
+    local hex
     if entry then
-      local ok, commit = pcall(function()
-        local ref = repo:reference_lookup(full)
-        assert(ref, "reference_lookup failed for " .. full)
-        return ref:peel_commit()
+      local ok = pcall(function()
+        if symbolic[i] then
+          if C.git_reference_lookup(reference, repo.repo, full) ~= 0 then
+            return
+          end
+          if C.git_reference_peel(object, reference[0], lg2.GIT_OBJECT.COMMIT) ~= 0 then
+            C.git_reference_free(reference[0])
+            return
+          end
+          C.git_reference_free(reference[0])
+        else
+          -- What git_reference_peel does for a direct reference: the target
+          -- looked up as any type, then peeled to a commit. No reference
+          -- database involved.
+          if C.git_object_lookup(object, repo.repo, targets[i], lg2.GIT_OBJECT.ANY) ~= 0 then
+            return
+          end
+          if C.git_object_peel(peeled, object[0], lg2.GIT_OBJECT.COMMIT) ~= 0 then
+            C.git_object_free(object[0])
+            return
+          end
+          C.git_object_free(object[0])
+          object[0] = peeled[0]
+        end
+        hex = git2.oid_hex(C.git_object_id(object[0]))
+        C.git_object_free(object[0])
       end)
-      if ok and commit then
-        local hex = git2.oid_hex(commit:id().oid)
+      if ok and hex then
         map[hex] = map[hex] or {}
         map[hex][#map[hex] + 1] = entry
       end
@@ -152,6 +212,32 @@ local function decoration_map(repo)
   return map
 end
 
+---The decoration map for one refresh cycle. The status wave lists the log
+---seven times (six in update_branch_information, once for Recent Commits)
+---and each listing used to build its own map by resolving every reference
+---in the repository - with thousands of refs that was most of the wave. The
+---first listing of a cycle builds it; the rest read it.
+---
+---It lives on the cycle's context, keyed by the repository it describes, so
+---the next wave builds anew (refs may have moved) and another repository's
+---wave never reads it. A listing outside any cycle builds its own, as
+---before.
+---@param repo table git2.Repository wrapper
+---@param ctx { repo: table?, decorations?: { repo: table, map: table } }?
+---@return table<string, string[]>
+function M.decorations_for(repo, ctx)
+  if ctx == nil then
+    return decoration_map(repo)
+  end
+
+  local cached = ctx.decorations
+  if cached == nil or cached.repo ~= repo then
+    cached = { repo = repo, map = decoration_map(repo) }
+    ctx.decorations = cached
+  end
+  return cached.map
+end
+
 ---update_recent: fill state.recent.items via revwalk + decorations.
 ---Signature matches the update_* contract plus the per-cycle context.
 ---
@@ -190,7 +276,7 @@ function M.update_recent(repo_state, _filter, ctx)
     -- from this module's revwalk when the query shape is supported: the
     -- unicode style stays zero-spawn, ascii adds one `git log --graph`.
     repo_state.recent = {
-      items = require("neogit.lib.git.log").internal.recent_commits(args, true),
+      items = require("neogit.lib.git.log").internal.recent_commits(args, true, ctx),
     }
   end)
 end
@@ -286,12 +372,140 @@ function M.abbrev_size()
   end) or 7
 end
 
+---The revwalk itself, on an open repository. `ctx` carries the cycle's
+---decoration map (see decorations_for).
+---@param repo table git2.Repository wrapper
+---@param count integer?
+---@param order string
+---@param reverse boolean
+---@param all boolean
+---@param revspec string?
+---@param ctx table?
+---@return CommitLogEntry[]
+local function walk(repo, count, order, reverse, all, revspec, ctx)
+  local log = require("neogit.lib.git.log")
+  local out = {}
+
+  git2.run(function()
+    local lg2 = git2.binding.libgit2()
+    local lg2C = lg2.C
+    local git2mod = git2.binding.git2()
+
+    local walker = repo:walker()
+    if order == "date" then
+      walker:sort(false, true, false)
+    else
+      walker:sort(true, false, false)
+    end
+
+    local function oid_of(spec)
+      local hex = git2.oid_of(repo, spec)
+      return hex and git2mod.ObjectId.from_string(hex)
+    end
+
+    if revspec then
+      local left, right = revspec:match("^(.*)%.%.(.*)$")
+      if left or right then
+        -- "A..B": reachable from B, hiding A's history; empty sides mean HEAD
+        local push_oid = oid_of(right ~= "" and right or "HEAD")
+        local hide_oid = oid_of(left ~= "" and left or "HEAD")
+
+        if push_oid then
+          walker:push(push_oid)
+        end
+        if hide_oid then
+          walker:hide(hide_oid)
+        end
+      else
+        local push_oid = oid_of(revspec)
+        if push_oid then
+          walker:push(push_oid)
+        end
+      end
+    elseif all then
+      walker:push_glob("*")
+    else
+      walker:push_head()
+    end
+
+    local decorations = M.decorations_for(repo, ctx)
+    local abbrev = log.abbreviated_size()
+
+    -- Hot loop: raw C iteration, no per-commit wrapper objects/ffi.gc.
+    local oid_buf = ffi.new("git_oid[1]")
+    local commit_out = ffi.new("git_commit*[1]")
+
+    while count == nil or #out < count do
+      if lg2C.git_revwalk_next(oid_buf, walker.revwalk) ~= 0 then
+        break
+      end
+      if lg2C.git_commit_lookup(commit_out, repo.repo, oid_buf) ~= 0 then
+        break
+      end
+
+      local ccommit = commit_out[0]
+      local hex = git2.oid_hex(oid_buf)
+
+      local a_sig = lg2C.git_commit_author(ccommit)
+      local c_sig = lg2C.git_commit_committer(ccommit)
+
+      local parents = {}
+      local nparents = tonumber(lg2C.git_commit_parentcount(ccommit)) or 0
+      for i = 0, nparents - 1 do
+        parents[#parents + 1] = git2.oid_hex(lg2C.git_commit_parent_id(ccommit, i))
+      end
+
+      local subject, body = subject_and_body(ffi.string(lg2C.git_commit_message(ccommit)))
+      local c_time = tonumber(c_sig.when.time) or 0
+      local c_offset = tonumber(c_sig.when.offset) or 0
+
+      out[#out + 1] = {
+        oid = hex,
+        abbreviated_commit = hex:sub(1, abbrev),
+        parent = table.concat(parents, " "),
+        abbreviated_parent = table.concat(
+          vim.tbl_map(function(p)
+            return p:sub(1, abbrev)
+          end, parents),
+          " "
+        ),
+        author_name = ffi.string(a_sig.name),
+        author_email = ffi.string(a_sig.email),
+        committer_name = ffi.string(c_sig.name),
+        committer_email = ffi.string(c_sig.email),
+        author_date = rfc2822(tonumber(a_sig.when.time) or 0, tonumber(a_sig.when.offset) or 0),
+        committer_date = rfc2822(c_time, c_offset),
+        log_date = rfc2822(c_time, c_offset),
+        rel_date = relative_date(c_time),
+        unix_date = c_time,
+        ref_name = table.concat(decorations[hex] or {}, ", "),
+        subject = subject,
+        body = body,
+      }
+
+      lg2C.git_commit_free(ccommit)
+    end
+  end)
+
+  if reverse then
+    local flipped = {}
+    for i = #out, 1, -1 do
+      flipped[#flipped + 1] = out[i]
+    end
+    out = flipped
+  end
+
+  return out
+end
+
 ---@param options string[]
 ---@param graph? table
 ---@param files string[]
 ---@param graph_color? boolean
+---@param ctx table? per-refresh context: the cycle's repository handle and
+---(lazily) its decoration map. nil outside a refresh cycle.
 ---@return CommitLogEntry[]
-function M.list(options, graph, files, graph_color)
+function M.list(options, graph, files, graph_color, ctx)
   local log = require("neogit.lib.git.log")
 
   local count, order, reverse, all = nil, "topo", false, false
@@ -313,120 +527,17 @@ function M.list(options, graph, files, graph_color)
     end
   end
 
-  local records = git2.with_repo(worktree_root(), function(repo)
-    local out = {}
-
-    git2.run(function()
-      local lg2 = git2.binding.libgit2()
-      local lg2C = lg2.C
-      local git2mod = git2.binding.git2()
-
-      local walker = repo:walker()
-      if order == "date" then
-        walker:sort(false, true, false)
-      else
-        walker:sort(true, false, false)
-      end
-
-      local function oid_of(spec)
-        local hex = git2.oid_of(repo, spec)
-        return hex and git2mod.ObjectId.from_string(hex)
-      end
-
-      if revspec then
-        local left, right = revspec:match("^(.*)%.%.(.*)$")
-        if left or right then
-          -- "A..B": reachable from B, hiding A's history; empty sides mean HEAD
-          local push_oid = oid_of(right ~= "" and right or "HEAD")
-          local hide_oid = oid_of(left ~= "" and left or "HEAD")
-
-          if push_oid then
-            walker:push(push_oid)
-          end
-          if hide_oid then
-            walker:hide(hide_oid)
-          end
-        else
-          local push_oid = oid_of(revspec)
-          if push_oid then
-            walker:push(push_oid)
-          end
-        end
-      elseif all then
-        walker:push_glob("*")
-      else
-        walker:push_head()
-      end
-
-      local decorations = decoration_map(repo)
-      local abbrev = log.abbreviated_size()
-
-      -- Hot loop: raw C iteration, no per-commit wrapper objects/ffi.gc.
-      local oid_buf = ffi.new("git_oid[1]")
-      local commit_out = ffi.new("git_commit*[1]")
-
-      while count == nil or #out < count do
-        if lg2C.git_revwalk_next(oid_buf, walker.revwalk) ~= 0 then
-          break
-        end
-        if lg2C.git_commit_lookup(commit_out, repo.repo, oid_buf) ~= 0 then
-          break
-        end
-
-        local ccommit = commit_out[0]
-        local hex = git2.oid_hex(oid_buf)
-
-        local a_sig = lg2C.git_commit_author(ccommit)
-        local c_sig = lg2C.git_commit_committer(ccommit)
-
-        local parents = {}
-        local nparents = tonumber(lg2C.git_commit_parentcount(ccommit)) or 0
-        for i = 0, nparents - 1 do
-          parents[#parents + 1] = git2.oid_hex(lg2C.git_commit_parent_id(ccommit, i))
-        end
-
-        local subject, body = subject_and_body(ffi.string(lg2C.git_commit_message(ccommit)))
-        local c_time = tonumber(c_sig.when.time) or 0
-        local c_offset = tonumber(c_sig.when.offset) or 0
-
-        out[#out + 1] = {
-          oid = hex,
-          abbreviated_commit = hex:sub(1, abbrev),
-          parent = table.concat(parents, " "),
-          abbreviated_parent = table.concat(
-            vim.tbl_map(function(p)
-              return p:sub(1, abbrev)
-            end, parents),
-            " "
-          ),
-          author_name = ffi.string(a_sig.name),
-          author_email = ffi.string(a_sig.email),
-          committer_name = ffi.string(c_sig.name),
-          committer_email = ffi.string(c_sig.email),
-          author_date = rfc2822(tonumber(a_sig.when.time) or 0, tonumber(a_sig.when.offset) or 0),
-          committer_date = rfc2822(c_time, c_offset),
-          log_date = rfc2822(c_time, c_offset),
-          rel_date = relative_date(c_time),
-          unix_date = c_time,
-          ref_name = table.concat(decorations[hex] or {}, ", "),
-          subject = subject,
-          body = body,
-        }
-
-        lg2C.git_commit_free(ccommit)
-      end
+  -- Inside a refresh cycle, walk on the cycle's repository handle (it is
+  -- this repository's wave, whatever the global git.repo pointer names).
+  -- Otherwise open the repository as before.
+  local records
+  if ctx and ctx.repo then
+    records = walk(ctx.repo, count, order, reverse, all, revspec, ctx)
+  else
+    records = git2.with_repo(worktree_root(), function(repo)
+      return walk(repo, count, order, reverse, all, revspec, ctx)
     end)
-
-    if reverse then
-      local flipped = {}
-      for i = #out, 1, -1 do
-        flipped[#flipped + 1] = out[i]
-      end
-      out = flipped
-    end
-
-    return out
-  end)
+  end
 
   if records == nil then
     -- repository open failed (logged in git2.open_repo): return nil so
@@ -447,13 +558,4 @@ function M.list(options, graph, files, graph_color)
   return log.internal.parse_log(records, g)
 end
 
----Build a map of commit-oid -> %D-style decoration parts ("HEAD -> x",
----"origin/x", "tag: v1", plain branch names), matching what branch_info
----parses out of `git log --format=%D`.
----
----Note: libgit2 1.9 removed `git_reference_iterator_next`; only
----`next_name` remains (it has existed since 0.28), so we iterate names and
----resolve each reference for peeling.
----@param repo table git2.Repository wrapper
----@return table<string, string[]>
 return M
