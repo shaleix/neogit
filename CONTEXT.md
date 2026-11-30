@@ -75,7 +75,10 @@ _Avoid_: confirm popup, yes/no prompt
 
 The status buffer's single header row for the checked-out worktree: sync
 status (divergence counters or the in-sync ✓), repository name, and branch
-name — nothing else. `<cr>` on it opens the Repository Details.
+name — nothing else. While a Refresh Wave is queued or running the sync
+status is a spinner: what the row would show is not current until Settled,
+and a ✓ read as "in sync" is the one thing on the page that must never be
+stale. `<cr>` on it opens the Repository Details.
 _Avoid_: head block, HEAD section
 
 ### Repository Details

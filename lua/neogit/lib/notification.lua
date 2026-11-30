@@ -45,7 +45,7 @@ function M.delete_all()
 end
 
 -- Spinner frames for progress notifications (braille spinner).
-local SPINNER_FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local SPINNER_FRAMES = require("neogit.lib.spinner").FRAMES
 
 -- Only vim.notify implementations with verified in-place replacement
 -- (`opts.replace` honoring record ids) may animate. Returning an id is NOT

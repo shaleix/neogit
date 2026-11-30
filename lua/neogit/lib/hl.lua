@@ -231,6 +231,9 @@ function M.setup(config)
     NeogitDivergenceAhead          = { link = "NeogitGraphBoldGreen" },
     NeogitDivergenceBehind         = { link = "NeogitGraphBoldRed" },
     NeogitDivergenceOk             = { fg = ok_green, bold = palette.bold, ctermfg = 2 },
+    -- The spinner that stands in for all three while a refresh wave is
+    -- queued or running: what the line would show is not current yet.
+    NeogitDivergenceLoading        = { link = "NeogitGraphBoldYellow" },
     NeogitNormal                   = { link = "Normal" },
     NeogitNormalFloat              = { link = "NeogitNormal" },
     NeogitFloatBorder              = { link = "NeogitNormalFloat" },

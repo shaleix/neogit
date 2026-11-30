@@ -9,8 +9,9 @@ local nvim = vim.api
 
 local M = {}
 
-local FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
-local SPINNER_INTERVAL = 90
+local spinner = require("neogit.lib.spinner")
+local FRAMES = spinner.FRAMES
+local SPINNER_INTERVAL = spinner.INTERVAL
 local DONE_ICON = "✓"
 local FAIL_ICON = "✗"
 -- ms the result state stays visible before the window closes

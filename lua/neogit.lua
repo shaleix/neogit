@@ -165,8 +165,11 @@ local function open_status_buffer(opts)
     -- shows that right away and the refresh runs behind it. Holding the
     -- window back for a wave that only repeats what is a moment old is what
     -- made re-opening as slow as a first open.
-    instance:open(opts.kind)
+    -- Queued first, window second: the refresh is pending from the first
+    -- frame, so the Head Line opens on its spinner, never on last wave's
+    -- divergence mark.
     instance:dispatch_refresh()
+    instance:open(opts.kind)
     return
   end
 

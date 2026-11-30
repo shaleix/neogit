@@ -1,4 +1,5 @@
 local Ui = require("neogit.lib.ui")
+local spinner = require("neogit.lib.spinner")
 local Component = require("neogit.lib.ui.component")
 local util = require("neogit.lib.util")
 local common = require("neogit.buffers.common")
@@ -106,7 +107,12 @@ local HEAD = Component.new(function(props)
   -- always present on the row (its ref is nil without an upstream) so
   -- `<cr>` can open the Repository Details buffer everywhere.
   local divergence = {}
-  if props.divergence and props.divergence.ref then
+  if props.divergence and props.divergence.loading then
+    -- A refresh wave is queued or running: the mark this line would show is
+    -- last wave's (or not final yet), and a ✓ read as "in sync" is the one
+    -- thing here that must never be stale. Show the wait instead.
+    divergence[1] = text.highlight("NeogitDivergenceLoading")(spinner.frame())
+  elseif props.divergence and props.divergence.ref then
     if props.divergence.ahead > 0 then
       divergence[#divergence + 1] =
         text.highlight("NeogitDivergenceAhead")(("↑%d"):format(props.divergence.ahead))
@@ -678,7 +684,9 @@ end)
 ---Progressive Reveal (see Repo:pending_sections). A pending Section is not
 ---drawn at all - it is not empty, it is not known yet - so in particular a
 ---pending file Section suppresses "No changes".
-function M.Status(state, config, loading, width, pending)
+---@param refreshing boolean? a refresh wave is queued or running: the Head
+---Line shows a spinner where its divergence mark goes
+function M.Status(state, config, loading, width, pending, refreshing)
   if loading then
     -- Cold open still leads with the banner: it anchors the layout and the
     -- pulse animation targets its highlight groups, so it must exist from
@@ -790,6 +798,7 @@ function M.Status(state, config, loading, width, pending)
             ref = state.upstream.ref,
             ahead = state.upstream.ref and #state.upstream.unmerged.items or 0,
             behind = state.upstream.ref and #state.upstream.unpulled.items or 0,
+            loading = refreshing,
           },
         },
         EmptyLine(),

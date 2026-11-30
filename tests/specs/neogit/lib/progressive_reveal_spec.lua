@@ -6,6 +6,7 @@ local config = require("neogit.config")
 local Repo = require("neogit.lib.git.repository")
 local status_buf = require("neogit.buffers.status")
 local transition = require("neogit.lib.banner_transition")
+local spinner = require("neogit.lib.spinner")
 local a = require("neogit.lib.async")
 
 local GATE_MS = 250
@@ -91,6 +92,31 @@ local function cursor_line(buf)
     line = vim.api.nvim_win_get_cursor(0)[1]
   end)
   return line
+end
+
+-- The page without the Head Line: while a refresh wave is in flight only
+-- the Head Line's divergence mark may differ (it shows its spinner).
+local function sections_text(buf)
+  local lines = {}
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(buf.buffer.handle, 0, -1, false)) do
+    if not line:find(HEAD_LINE, 1, true) then
+      lines[#lines + 1] = line
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
+local function head_line_is_waiting(buf)
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(buf.buffer.handle, 0, -1, false)) do
+    if line:find(HEAD_LINE, 1, true) then
+      for _, frame in ipairs(spinner.FRAMES) do
+        if line:find(frame, 1, true) then
+          return true
+        end
+      end
+    end
+  end
+  return false
 end
 
 local function cursor_text(buf)
@@ -342,29 +368,27 @@ describe("Progressive Reveal", function()
     vim.cmd.cd(dir)
     local buf, repo = open(dir)
     assert.truthy(contains(buf, "Recent Commits"))
+    local before = sections_text(buf)
 
-    slow_down(repo, "update_recent", 1000)
-    local redraws
-    redraws = counting_redraws(function()
-      buf:refresh()
-      vim.wait(600)
-    end)
-
-    assert.equal(0, redraws, "no intermediate render on a warm refresh")
-    assert.truthy(contains(buf, "Recent Commits"), "the previous state stays on screen")
+    slow_down(repo, "update_recent", 300)
+    buf:refresh()
+    -- In flight: the page stays exactly as it was. The only thing that
+    -- moves is the Head Line's divergence mark, which shows its spinner.
+    assert.truthy(
+      vim.wait(2000, function()
+        return head_line_is_waiting(buf)
+      end, 5),
+      "the Head Line waits while the wave is in flight"
+    )
+    assert.equal(before, sections_text(buf), "the previous state stays on screen, whole")
     assert.falsy(contains(buf, LOADING))
-    assert.is_nil(repo._reveal)
+    assert.is_nil(repo._reveal, "no Progressive Reveal on a warm refresh")
 
     assert.truthy(vim.wait(10000, function()
       return repo._refresh_task and repo._refresh_task:done()
     end, 10))
-  end)
-end)
-
-describe("Open Anchor under Progressive Reveal", function()
-  after_each(function()
-    transition.finish()
-    vim.cmd("silent! %bwipeout!")
+    assert.falsy(head_line_is_waiting(buf), "the mark is back at Settled")
+    assert.truthy(contains(buf, "Recent Commits"))
   end)
 
   it("lands on the first File Section as soon as it is revealed, then stays", function()

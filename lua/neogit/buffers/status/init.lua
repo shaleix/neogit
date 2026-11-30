@@ -9,6 +9,7 @@ local a = require("neogit.lib.async")
 local logger = require("neogit.logger") -- TODO: Add logging
 local event = require("neogit.lib.event")
 local banner_transition = require("neogit.lib.banner_transition")
+local spinner = require("neogit.lib.spinner")
 
 ---@class Semaphore
 ---@field permits number
@@ -36,9 +37,24 @@ local NIL_SENTINEL = {} -- distinguishes "computed nil" from "not computed yet" 
 -- of the first one that is on screen.
 local FILE_SECTIONS = { "untracked", "unstaged", "staged" }
 
+---Whether a refresh wave is queued or running for this buffer's repository.
+---What the buffer then shows of the Head Line is not the current state (a
+---warm wave redraws the previous one's) or not final yet (a Cold Open's
+---revealed Sections while the wave goes on), so the line shows the wait in
+---place of its divergence mark. A wave that runs synchronously is never
+---seen this way - the editor cannot paint while it runs.
+---@param instance StatusBuffer
+---@param repo NeogitRepo
+---@return boolean
+local function refreshing(instance, repo)
+  local task = repo._refresh_task
+  return instance._refresh_scheduled or (task ~= nil and not task:done())
+end
+
 ---What the status buffer shows of its repository: the loading placeholder
 ---until the Cold Open has something to show, then the Sections revealed so
----far (Progressive Reveal), with the pending ones left out.
+---far (Progressive Reveal), with the pending ones left out; the Head Line
+---waits with a spinner while a refresh wave is queued or running.
 ---@param instance StatusBuffer
 ---@param width integer?
 local function status_ui(instance, width)
@@ -49,7 +65,8 @@ local function status_ui(instance, width)
     instance.config,
     loading,
     width,
-    not loading and repo:pending_sections() or nil
+    not loading and repo:pending_sections() or nil,
+    refreshing(instance, repo)
   )
 end
 
@@ -358,6 +375,7 @@ function M:open(kind)
       -- Buffer gone mid-pulse: restore the captured group definitions so the
       -- banner transition cannot leak past the status buffer's lifetime.
       banner_transition.finish()
+      self:_stop_spinner()
       if self._watcher_registered then
         Watcher.instance(self.root):unregister(self)
         self._watcher_registered = false
@@ -491,10 +509,13 @@ function M:open(kind)
     require("neogit.lib.git.autofetch").trigger(self)
   end)
 
+  self:_sync_spinner()
+
   return self
 end
 
 function M:close()
+  self:_stop_spinner()
   if self.buffer then
     self.fold_state = self.buffer.ui:get_fold_state()
     self.cursor_state = self.buffer:cursor_line()
@@ -584,6 +605,10 @@ function M:refresh(partial, reason)
       end
     end,
   }
+
+  -- A wave started here (not through dispatch_refresh) puts the Head Line
+  -- on its spinner from the next frame on.
+  self:_sync_spinner()
 end
 
 ---@param cursor CursorLocation?
@@ -656,6 +681,50 @@ function M:redraw(cursor, view, fold_state)
       end)
       self._programmatic = false
     end
+  end
+
+  self:_sync_spinner()
+end
+
+---Animate the Head Line's spinner for exactly as long as a refresh wave is
+---queued or running with the window up. The frame is read from the clock at
+---render time (see neogit.lib.spinner), so the timer only redraws at the
+---frame interval - and it stops the moment there is nothing to wait for.
+function M:_sync_spinner()
+  local wanted = self.buffer ~= nil and refreshing(self, Repo.instance(self.cwd))
+
+  if not wanted then
+    self:_stop_spinner()
+    return
+  end
+  if self._spinner_timer ~= nil then
+    return
+  end
+
+  local timer = assert(vim.uv.new_timer())
+  self._spinner_timer = timer
+  timer:start(
+    spinner.INTERVAL,
+    spinner.INTERVAL,
+    vim.schedule_wrap(function()
+      if self._spinner_timer ~= timer then
+        return
+      end
+      if not self.buffer or not refreshing(self, Repo.instance(self.cwd)) then
+        self:_stop_spinner()
+        return
+      end
+      self:redraw()
+    end)
+  )
+end
+
+function M:_stop_spinner()
+  local timer = self._spinner_timer
+  if timer then
+    self._spinner_timer = nil
+    timer:stop()
+    timer:close()
   end
 end
 
