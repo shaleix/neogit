@@ -212,6 +212,35 @@ describe("status wave: one reference map per wave", function()
     git_in(main, "worktree", "remove", "--force", linked)
   end)
 
+  it("decorates only the commits a reference points at", function()
+    local dir = repo()
+    commit(dir, "undecorated one", "a.txt", "a\n")
+    commit(dir, "undecorated two", "a.txt", "a\nb\n")
+    local head = commit(dir, "tip", "a.txt", "a\nb\nc\n")
+    git_in(dir, "tag", "v-tip", head)
+
+    local items = wave(dir).state.recent.items
+    local by_subject = {}
+    for _, item in ipairs(items) do
+      if item.commit then
+        by_subject[item.commit.subject] = item
+      end
+    end
+
+    local tip = by_subject["tip"]
+    assert.equal("main", tip.decoration.head, "HEAD -> main")
+    assert.is_true(tip.decoration.locals["main"], "the branch the arrow names is a local")
+    assert.are.same({ "v-tip" }, tip.decoration.tags)
+
+    -- no reference: the empty decoration, as branch_info("") gives it
+    local empty = { head = nil, locals = {}, remotes = {}, tags = {} }
+    assert.is_true(vim.deep_equal(empty, by_subject["undecorated one"].decoration))
+    assert.is_true(vim.deep_equal(empty, by_subject["undecorated two"].decoration))
+    -- one table for all of them, as branch_info's memo always handed out
+    assert.equal(by_subject["undecorated one"].decoration, by_subject["undecorated two"].decoration)
+    assert.is_true(vim.deep_equal(git.log.branch_info("", git.remote.list()), empty))
+  end)
+
   it("abbreviates each repository by its own setting", function()
     local seven = repo()
     commit(seven, "one", "a.txt", "a\n")

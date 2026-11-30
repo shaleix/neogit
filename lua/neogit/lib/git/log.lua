@@ -602,6 +602,12 @@ end
 ---@field commit CommitLogEntry[]
 
 ---@return nil|CommitItem
+---Decoration of a commit that no reference points at. One table for all of
+---them - which is also what branch_info's memo does for them. Most commits
+---listed by a refresh have none, and looking each one up was a noticeable
+---share of the wave.
+local UNDECORATED = { head = nil, locals = {}, remotes = {}, tags = {} }
+
 function M.present_commit(commit)
   if not commit.oid then
     return
@@ -613,9 +619,16 @@ function M.present_commit(commit)
     shortstat = git.cli.show.format("").shortstat.args(commit.oid).call().stdout[1]
   end
 
+  local decoration
+  if commit.ref_name and commit.ref_name ~= "" then
+    decoration = M.branch_info(commit.ref_name, git.remote.list())
+  else
+    decoration = UNDECORATED
+  end
+
   return {
     name = string.format("%s %s", commit.abbreviated_commit, commit.subject or "<empty>"),
-    decoration = M.branch_info(commit.ref_name, git.remote.list()),
+    decoration = decoration,
     oid = commit.oid,
     commit = commit,
     shortstat = shortstat,

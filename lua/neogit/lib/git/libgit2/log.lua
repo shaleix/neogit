@@ -95,11 +95,12 @@ M.relative_date = relative_date
 ---parses out of `git log --format=%D`.
 ---
 ---One sequential pass over the references gives every name and its direct
----target; the pass itself costs a few ms for thousands of refs. Looking
----each name up instead costs a search in packed-refs and a reference object
----per ref, which measured 25x more. Nothing is resolved while the iterator
----is open: resolving a symbolic reference looks other references up, which
----must not re-enter the reference database under a live iterator.
+---target, and resolves the direct ones (an object-database read); the pass
+---costs a few ms for thousands of refs. Looking each name up instead costs
+---a search in packed-refs and a reference object per ref, which measured
+---25x more. Symbolic references resolve through other references, which
+---must not look the reference database up under a live iterator: they are
+---collected during the pass and resolved after it.
 ---@param repo table git2.Repository wrapper
 ---@return table<string, string[]>
 local function decoration_map(repo)
@@ -108,73 +109,99 @@ local function decoration_map(repo)
   local C = lg2.C
   local map = {}
 
-  local names, targets, symbolic = {}, {}, {}
-  do
-    local iter = ffi.new("git_reference_iterator*[1]")
-    local err = C.git_reference_iterator_new(iter, repo.repo)
-    if err ~= 0 then
-      logger.debug(("[LG2:LOG]: cannot iterate references: %s"):format(git2.git_result(err, "").message))
-    else
-      local ref = ffi.new("git_reference*[1]")
-      while C.git_reference_next(ref, iter[0]) == 0 do
-        local oid = C.git_reference_target(ref[0])
-        names[#names + 1] = ffi.string(C.git_reference_name(ref[0]))
-        if oid ~= nil then
-          targets[#names] = ffi.new("git_oid", oid[0])
-        else
-          symbolic[#names] = true
-        end
-        C.git_reference_free(ref[0])
-      end
-      C.git_reference_iterator_free(iter[0])
+  local function add(hex, entry)
+    local entries = map[hex]
+    if entries == nil then
+      entries = {}
+      map[hex] = entries
     end
+    entries[#entries + 1] = entry
   end
 
+  -- Reused across every reference: no per-reference allocation on the Lua
+  -- side either (a closure and a pcall per reference cost half the build).
+  local iter = ffi.new("git_reference_iterator*[1]")
+  local ref = ffi.new("git_reference*[1]")
   local object = ffi.new("git_object*[1]")
   local peeled = ffi.new("git_object*[1]")
   local reference = ffi.new("git_reference*[1]")
+  local hex_buf = ffi.new("char[41]")
 
-  for i, full in ipairs(names) do
-    local entry
-    if full:match("^refs/heads/") or full:match("^refs/remotes/") then
-      entry = full:gsub("^refs/[^/]*/", "")
-    elseif full:match("^refs/tags/") then
-      entry = "tag: " .. full:sub(#"refs/tags/" + 1)
+  -- git_object_lookup + git_object_peel(GIT_OBJECT_COMMIT): what
+  -- git_reference_peel does for a direct reference. Returns the commit's
+  -- hex, or nil when the target peels to no commit (a tag on a blob, a
+  -- tree, ...).
+  local function peeled_hex(target)
+    if C.git_object_lookup(object, repo.repo, target, lg2.GIT_OBJECT.ANY) ~= 0 then
+      return nil
     end
+    local peeled_ok = C.git_object_peel(peeled, object[0], lg2.GIT_OBJECT.COMMIT) == 0
+    C.git_object_free(object[0])
+    if not peeled_ok then
+      return nil
+    end
+    C.git_oid_tostr(hex_buf, 41, C.git_object_id(peeled[0]))
+    local hex = ffi.string(hex_buf, 40)
+    C.git_object_free(peeled[0])
+    return hex
+  end
 
-    local hex
-    if entry then
-      local ok = pcall(function()
-        if symbolic[i] then
-          if C.git_reference_lookup(reference, repo.repo, full) ~= 0 then
-            return
-          end
-          if C.git_reference_peel(object, reference[0], lg2.GIT_OBJECT.COMMIT) ~= 0 then
-            C.git_reference_free(reference[0])
-            return
-          end
-          C.git_reference_free(reference[0])
-        else
-          -- What git_reference_peel does for a direct reference: the target
-          -- looked up as any type, then peeled to a commit. No reference
-          -- database involved.
-          if C.git_object_lookup(object, repo.repo, targets[i], lg2.GIT_OBJECT.ANY) ~= 0 then
-            return
-          end
-          if C.git_object_peel(peeled, object[0], lg2.GIT_OBJECT.COMMIT) ~= 0 then
-            C.git_object_free(object[0])
-            return
-          end
-          C.git_object_free(object[0])
-          object[0] = peeled[0]
-        end
-        hex = git2.oid_hex(C.git_object_id(object[0]))
-        C.git_object_free(object[0])
-      end)
-      if ok and hex then
-        map[hex] = map[hex] or {}
-        map[hex][#map[hex] + 1] = entry
+  -- The references in iteration order (by name), each with its decoration
+  -- and, once resolved, the hex of the commit it points at. The order is
+  -- git's %D order, so it is kept through to the map.
+  local decorations, hexes = {}, {}
+  local symbolic = {}
+
+  local err = C.git_reference_iterator_new(iter, repo.repo)
+  if err ~= 0 then
+    logger.debug(("[LG2:LOG]: cannot iterate references: %s"):format(git2.git_result(err, "").message))
+  else
+    -- One sequential pass gives every reference's name and direct target;
+    -- looking each name up instead costs a search in packed-refs and a
+    -- reference object per reference, which measured 25x more. A direct
+    -- reference is resolved right here: that reads the object database
+    -- only. A symbolic one resolves through other references, which must
+    -- not look the reference database up under a live iterator - those
+    -- wait for the iterator to close.
+    while C.git_reference_next(ref, iter[0]) == 0 do
+      local full = ffi.string(C.git_reference_name(ref[0]))
+      local entry
+      if full:match("^refs/heads/") or full:match("^refs/remotes/") then
+        entry = full:gsub("^refs/[^/]*/", "")
+      elseif full:match("^refs/tags/") then
+        entry = "tag: " .. full:sub(#"refs/tags/" + 1)
       end
+
+      if entry then
+        decorations[#decorations + 1] = entry
+        local target = C.git_reference_target(ref[0])
+        if target ~= nil then
+          hexes[#decorations] = peeled_hex(target)
+        else
+          symbolic[#symbolic + 1] = { #decorations, full }
+        end
+      end
+
+      C.git_reference_free(ref[0])
+    end
+    C.git_reference_iterator_free(iter[0])
+  end
+
+  for _, pending in ipairs(symbolic) do
+    if C.git_reference_lookup(reference, repo.repo, pending[2]) == 0 then
+      if C.git_reference_peel(object, reference[0], lg2.GIT_OBJECT.COMMIT) == 0 then
+        C.git_oid_tostr(hex_buf, 41, C.git_object_id(object[0]))
+        hexes[pending[1]] = ffi.string(hex_buf, 40)
+        C.git_object_free(object[0])
+      end
+      C.git_reference_free(reference[0])
+    end
+  end
+
+  for i = 1, #decorations do
+    local hex = hexes[i]
+    if hex then
+      add(hex, decorations[i])
     end
   end
 
